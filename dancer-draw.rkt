@@ -40,6 +40,15 @@
   (define p (modulo (inexact->exact (round (/ th 30))) 12))
   (if (= p 0) 12 p))
 
+;; distance from point (px py) to the line SEGMENT (ax ay)-(bx by) -- used to pick
+;; which arm a click grabbed by its drawn position, not just its shoulder.
+(define (pt-seg-dist px py ax ay bx by)
+  (define dx (- bx ax)) (define dy (- by ay))
+  (define len2 (+ (sqr dx) (sqr dy)))
+  (define t (if (= len2 0) 0.0
+                (max 0.0 (min 1.0 (/ (+ (* (- px ax) dx) (* (- py ay) dy)) len2)))))
+  (sqrt (+ (sqr (- px (+ ax (* t dx)))) (sqr (- py (+ ay (* t dy)))))))
+
 ;; --- geometry ------------------------------------------------------------
 ;; returns (values cx shoulder-y shoulder-dx arm-len arm-w body-w body-h body-cy)
 (define (dancer-geom bx by bw bh)
@@ -58,14 +67,17 @@
   (values cx body-cy sdx arm-len arm-w body-w body-h body-cy))
 
 ;; shoulder x of each arm given the facing: (values left-arm-x right-arm-x).
-;; Front views put the dancer's left arm (green) on the viewer's right and the
-;; right arm (blue) on the left (matching danceart, for both towards and away --
-;; away differs only by colour and the arms hanging BEHIND the body).  A profile
-;; centres both arms.
+;; `towards` puts the dancer's left arm (green) on the viewer's RIGHT and the
+;; right arm (blue) on the left.  `away` is the MIRROR of that -- green on the
+;; viewer's left, blue on the right -- because turning your back swaps which of
+;; your hands the viewer sees on which side.  (danceart's make-dancer mirrors
+;; away the same way; grouping away with towards drew it backwards relative to
+;; the engraved score and the strudel strip.)  A profile centres both arms.
 (define (arm-shoulder-xs facing cx sdx)
   (case facing
-    [(towards away) (values (+ cx sdx) (- cx sdx))]   ; green(l) right, blue(r) left
-    [else           (values cx cx)]))                 ; profile: centred
+    [(towards) (values (+ cx sdx) (- cx sdx))]   ; green(l) right, blue(r) left
+    [(away)    (values (- cx sdx) (+ cx sdx))]   ; mirrored: green(l) left, blue(r) right
+    [else      (values cx cx)]))                 ; profile: centred
 
 ;; --- drawing -------------------------------------------------------------
 (define (draw-dancer dc bx by bw bh l r facing)
@@ -115,16 +127,21 @@
      (arm cx r BLUE)]))     ; right arm near -> in front
 
 ;; which arm a click targets and its new clock hour: (values 'l-or-'r hour).
-;; Front-facing: the arm on the clicked side; profile: left half = l, right = r.
-(define (dancer-arm-target bx by bw bh facing ex ey)
+;; Picks the arm whose DRAWN line (shoulder->hand, from its current hour l/r) is
+;; nearest the click, so grabbing an arm by its hand grabs *that* arm even when it
+;; is swung across to the other side of the body.
+(define (dancer-arm-target bx by bw bh facing l r ex ey)
   (define-values (cx sy sdx arm-len arm-w body-w body-h body-cy)
     (dancer-geom bx by bw bh))
   (define-values (lsx rsx) (arm-shoulder-xs facing cx sdx))
-  (define-values (which sx)
-    (cond
-      [(= lsx rsx) (if (< ex cx) (values 'l cx) (values 'r cx))]
-      [(<= (abs (- ex lsx)) (abs (- ex rsx))) (values 'l lsx)]
-      [else (values 'r rsx)]))
+  (define (hand sx p) (define v (clock->vec p))
+    (values (+ sx (* arm-len (car v))) (+ sy (* arm-len (cdr v)))))
+  (define-values (lhx lhy) (hand lsx l))
+  (define-values (rhx rhy) (hand rsx r))
+  (define dl (pt-seg-dist ex ey lsx sy lhx lhy))
+  (define dr (pt-seg-dist ex ey rsx sy rhx rhy))
+  (define which (if (<= dl dr) 'l 'r))
+  (define sx (if (eq? which 'l) lsx rsx))
   (values which (vec->clock (- ex sx) (- ey sy))))
 
 ;; the clock hour for a SPECIFIC arm ('l or 'r) from a point -- used while

@@ -1,0 +1,156 @@
+#lang rhombus/and_meta
+
+// Unwrap the score-dance-editor's serialization into plain Art-4.
+//
+// The editor serializes to a self-contained `score_editor` embedding wrapping
+// an `ix__` of one EMBEDDING per track (see score_dance_editor/emit.rkt
+// tracks->art-lang).  `notes` / `dance` carry inert positioned art directly;
+// `code`, `viewer`, `pre` and `post` carry their art inside a `quoted_art:`
+// block.  `quoted_art` is an OBJECT, so the interpreter keeps it without
+// recursing -- the real art code inside stays UNCOMPILED (generative forms,
+// motifs, rewriters don't run) until unwrap evaluates it.
+//
+// `unwrap_editor`, listed AFTER the program (like musicxml_to_tonart, it does
+// not wrap it), lifts each track's body to the top level wrapped in
+// `at [voice V]:`, then splices every `quoted_art` body at its own coordinates
+// -- so a code cell's `at [interval 0 4]: quoted_art: motif_1` evaluates
+// `motif_1` at interval 0 4.
+//
+// Import it as `lib("score_dance_editor/score_editor.rhm") open`, then:
+//
+//   realize note_dumper:
+//     score_editor:
+//       ix__:
+//         notes melody:
+//           at [interval 0 1]: note c 0 4
+//         code:
+//           at [interval 0 4]: quoted_art: motif_1
+//     unwrap_editor
+
+import:
+  lib("tonart4/main.rhm") open
+  meta:
+    lib("score_dance_editor/editor-image-spawn.rkt") as ei  // render the editor PNG (in its own process; gui loads once)
+    lib("shrubbery/print.rkt") as sp                         // the editor node's own source
+export: all_defined
+
+// the self-contained wrapper + the track embeddings hold their body; the leaf
+// holds real art code UNCOMPILED (an object is inert -- interp keeps it without
+// recursing -- so generative code inside a `quoted_art:` block does not run)
+define_embedding score_editor: fun (expr): rewrite(body_of(expr))
+define_embedding pre:          fun (expr): rewrite(body_of(expr))
+define_embedding post:         fun (expr): rewrite(body_of(expr))
+define_embedding notes:        fun (expr): rewrite(body_of(expr))
+define_embedding dance:        fun (expr): rewrite(body_of(expr))
+define_embedding code:         fun (expr): rewrite(body_of(expr))
+define_embedding viewer:       fun (expr): rewrite(body_of(expr))
+define_object quoted_art
+define_object editor_slide   // editor_slide "png": a standalone picture of an editor
+
+meta:
+  fun is_score_editor(e):
+    match e | 'score_editor: $_; ...': #true | ~else: #false
+  fun is_track(e):
+    match e
+    | 'pre: $_; ...':          #true
+    | 'post: $_; ...':         #true
+    | 'notes $_ ...: $_; ...':  #true
+    | 'dance $_ ...: $_; ...':  #true
+    | 'code $_ ...: $_; ...':   #true
+    | 'viewer $_ ...: $_; ...': #true
+    | ~else:                   #false
+  // a track embedding's voice terms ([v ...] or []); pattern-matched, since
+  // args_of would also capture the trailing block
+  fun track_voice(e):
+    match e | '$_ $v ...: $_; ...': [v, ...] | ~else: []
+  // one track embedding node -> its (voice-wrapped) body, lifted a level up.
+  // `outer` is the score_editor node's own coordinates -- merged in so anything
+  // the editor sits under (`at [interval …]: score_editor: …`, a voice, …)
+  // carries onto the tracks, exactly as an art-variable reference would.
+  fun unwrap_track(e, outer):
+    def vs = track_voice(e)
+    // drop the `index` ix__ tagged each track with -- it ordered the tracks,
+    // it is not a musical coordinate, and it must not pollute the notes
+    def base = remove_from_ctxt(merge_coordinates(outer, get_ctxt(e), current_ctxt()), #'index)
+    def items = embed_items(e)
+    cond
+    | items.length() == 0: []
+    | vs.length() > 0:
+        block:
+          let [it, ...] = items
+          let [v, ...] = vs
+          [set_ctxt('at [voice $v ...]: $it ; ...', base)]
+    | ~else:
+        items.map(fun (i): set_ctxt(i, merge_coordinates(base, get_ctxt(i), current_ctxt())))
+
+// unwrap the TRACK embeddings sitting in the current context (voice-wrap their
+// bodies), used inside `editor_to_music`'s per-editor realize
+define_rewriter unwrap_tracks:
+  fun (stx):
+    def tracks = current_ctxt().filter(~keep: is_track)
+    def outs = List.append(& tracks.map(fun (t): unwrap_track(t, [])))
+    [delete_exprs(tracks)] ++ outs
+
+// splice each quoted_art's UNCOMPILED body at its own coordinates (interval,
+// voice, …) -- this is where the deferred art code finally runs
+define_mapping_rewriter interpret_quoted_art over quoted_art:
+  fun (stx, obj):
+    def coords = remove_from_ctxt(get_ctxt(obj), #'index)
+    for values(acc = []) (g in body_of(obj)):
+      acc ++ [set_ctxt(g, coords)]
+
+// editor -> music: each score_editor BECOMES a `music:` holding the score it
+// encodes -- its tracks unwrapped (voice-wrapped) and its quoted_art evaluated --
+// at the editor's own coordinates.  So a concert program's usual
+// `rewrite_in_music: …` (e.g. the organ MIDI pipeline) runs over it, exactly as
+// it would over a hand-written `music:`.  The counterpart to `editors_to_images`
+// (editor -> a picture of itself).  Mirrors `rewrite_in_music`'s own shape.
+define_mapping_rewriter editor_to_music over score_editor:
+  fun (stx, ed):
+    def [it, ...] = rewrite_in(embed_items(ed), ['unwrap_tracks', 'interpret_quoted_art'])
+    [set_ctxt('music: $it ; ...', get_ctxt(ed))]
+
+// the old name, kept so existing programs keep working
+define_rewriter unwrap_editor:
+  fun (expr): ['editor_to_music']
+
+meta:
+  // encode one note as `(voice start end letter acc oct)` for the renderer's
+  // reader; voice is "" when the note carries none
+  fun note_record(n):
+    def v = context_ref(get_ctxt(n), #'voice)
+    def vs = if v | to_string(args_of(v)[0].unwrap()) | ""
+    def a = args_of(n)
+    "(" +& to_string(Syntax.make(vs)) +& " " +& to_string(expr_start(n)) +& " " +& to_string(expr_end(n))
+      +& " " +& to_string(a[0].unwrap()) +& " " +& to_string(a[1].unwrap()) +& " " +& to_string(a[2].unwrap()) +& ")"
+  // an `image "png"` of the editor at its coordinates.  The viewers' staves are
+  // realized HERE, in-context (this rewriter runs during the program's compile,
+  // where the composition's names resolve) -- NOT by re-importing the file in
+  // the render subprocess, which would deadlock on the compile lock.  The
+  // realized notes are handed to the renderer as data.
+  fun is_viewer(e):
+    match e | 'viewer $_ ...: $_; ...': #true | ~else: #false
+  fun editor_image(ed):
+    // realize ONLY the viewers (for their staves).  Realizing `code` tracks too
+    // would run organ maps / registrations / manuals with no MIDI pipeline
+    // around them, which breaks -- and we don't need their notes for the picture.
+    def realized = rewrite_in(embed_items(ed).filter(~keep: is_viewer), ['unwrap_tracks', 'interpret_quoted_art'])
+    def notes:
+      for values(acc = "") (n in context_ref_all_nested(realized, #'note)):
+        if acc == "" | note_record(n) | acc +& " " +& note_record(n)
+    def png = ei.#{render-editor-png}(sp.#{shrubbery-syntax->string}(ed), "(" +& notes +& ")")
+    set_ctxt('editor_slide $(Syntax.make(png))', get_ctxt(ed))
+
+// The joke: a program that FORGETS `unwrap_editor` and realizes to a document
+// gets a picture of the literal editor dropped in, instead of the music.  The
+// scribble driver appends this; a surviving `score_editor` node becomes an
+// `image`, while one that was already unwrapped to music is gone, so this is a
+// no-op there.
+define_rewriter editors_to_images:
+  fun (stx):
+    // find editors at ANY depth (a concert program buries them in sections and
+    // `music:` embeddings); the nested walk folds each one's section / interval
+    // coordinates in, so the image lands where the editor sat
+    def eds = context_ref_all_nested(current_ctxt(), #'score_editor)
+    def imgs = eds.map(editor_image)
+    [delete_exprs(eds)] ++ imgs

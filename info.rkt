@@ -1,10 +1,13 @@
 #lang info
 
-(define collection "score-dance-editor")
+(define collection "score_dance_editor")
 
-;; shrubbery-lib supplies the parser used by each snip's read-special; the Art 4
-;; forms bind in whatever module embeds the snip, so no art deps are needed here.
-(define deps '("base" "gui-lib" "draw-lib" "drracket-plugin-lib" "shrubbery-lib"))
+;; shrubbery-lib supplies the parser used by each snip's read-special and by the
+;; editor's art language (emit.rkt).  programmart supplies the shared ChucK-MIDI
+;; generator (private/chuck-midi.rkt) the score snip's playback rides.  tonart4
+;; supplies the Art-4 forms `score_editor.rhm`'s `unwrap_editor` rewriter builds on.
+(define deps '("base" "gui-lib" "draw-lib" "drracket-plugin-lib" "shrubbery-lib"
+               "wxme-lib" "programmart" "tonart4"))
 (define build-deps '())
 
 (define version "0.0.1")

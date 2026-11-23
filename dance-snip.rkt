@@ -15,6 +15,7 @@
          racket/port
          shrubbery/parse    ; parse the emitted art code into a Rhombus term
          "art-common.rkt"   ; art->block: wrap the forms for read-special
+         (only-in "emit.rkt" dance-pose->art read-dance-data)  ; shared emission + read
          "dancer-draw.rkt") ; the shared dancer figure + clock/facing helpers
 
 (provide dance-snip% dance-snip-class snip-class)
@@ -44,6 +45,16 @@
       (when space (set-box! space 0.0))
       (when lspace (set-box! lspace 0.0))
       (when rspace (set-box! rspace 0.0)))
+
+    ;; Scroll through the snip in 12px steps instead of jumping over the whole
+    ;; thing (a plain snip% reports 1 scroll step, so one wheel tick skips it).
+    (define SCROLL-STEP 12)
+    (define/override (find-scroll-step y)
+      (inexact->exact (floor (/ y SCROLL-STEP))))
+    (define/override (get-num-scroll-steps)
+      (add1 (find-scroll-step H)))
+    (define/override (get-scroll-step-offset n)
+      (* n SCROLL-STEP))
 
     (define/override (draw dc x y left top right bottom dx dy draw-caret)
       (send dc set-smoothing 'aligned)
@@ -76,7 +87,7 @@
            [(>= ey STRIP-Y) (set! facing (index->facing (add1 (facing->index facing)))) (refresh)]
            [else
             ;; grab the arm on the clicked side; drag to aim it
-            (define-values (which hour) (dancer-arm-target BX BY BW BH facing ex ey))
+            (define-values (which hour) (dancer-arm-target BX BY BW BH facing l r ex ey))
             (if (eq? which 'l) (set! l hour) (set! r hour))
             (set! arm-drag which)
             (refresh)])]))
@@ -87,8 +98,7 @@
       (send f put l) (send f put r) (send f put (facing->index facing)))
 
     ;; danceart (Art 4): the pose is `arm_diagram L R` under a `facing` coord
-    (define/public (->art-string)
-      (format "at [facing ~a]: arm_diagram ~a ~a\n" facing l r))
+    (define/public (->art-string) (dance-pose->art l r facing))
 
     ;; read AS code when the file is run.  A `read-special` result becomes ONE
     ;; term where the snip sits, so we wrap the pose in a single `at []:` block
@@ -110,10 +120,9 @@
   (class snip-class%
     (super-new)
     (define/override (read f)
-      (define l (send f get-exact))
-      (define r (send f get-exact))
-      (define fi (send f get-exact))
-      (new dance-snip% [l l] [r r] [facing (index->facing fi)]))))
+      (define-values (l r facing)
+        (read-dance-data (lambda () (send f get-exact)) (lambda () "")))
+      (new dance-snip% [l l] [r r] [facing facing]))))
 
 (define dance-snip-class (new dance-snip-class%))
 (send dance-snip-class set-classname "score-dance-editor:dance")
