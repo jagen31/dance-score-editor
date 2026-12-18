@@ -38,11 +38,43 @@ Restart DrRacket. A new **Insert Art** menu appears.
   facing left
   ```
 
-Both editors **persist in the saved `.rkt` file** and reopen as editors.
+Both editors **persist in the saved file** and reopen as editors. When the
+program runs, an editor stands for the music (or pose) it holds.
 
-## Status
+## Scores as text
 
-v0.1 — the editors are authoring aids: draw, then copy the art code into a
-program. They do not yet expand *as* code in place. Next steps: richer note
-durations, multiple voices, and a reader so a snip evaluates to its forms
-directly.
+A saved editor makes the whole file WXME, DrRacket's own format, which `grep`,
+`git diff` and other editors can't read. A score can also be written as text:
+
+```
+import:
+  tonart4 open
+  score_dance_editor/score open
+
+define_art verse:
+  score:
+    pre:
+      tempo 100
+    notes melody:
+      at [interval 0 1]: note c 0 4
+    viewer ~muted:
+      chorus
+```
+
+It plays exactly as the editor does. To convert a file either way:
+
+```sh
+racket -l score_dance_editor/convert song.rhm
+```
+
+This writes `song-text.rhm`, or `song-wxme.rhm` if the input is text; give a
+second file name to choose another. The input is never changed, and nothing is
+written unless the result reads back as the same program and scores.
+
+- The options `~cols`, `~octave`, `~rows`, `~top` and `~muted` keep the editor's
+  settings, and are left out at their defaults.
+- Code that doesn't parse is kept as `unparsed "..."`.
+- A viewer's drawn notes are not saved. Press its refresh button to draw them
+  again.
+- An editor with "Reflected" checked is written `score_editor:`.
+- Scores are the only editors with a text form so far.

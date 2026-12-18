@@ -17,7 +17,7 @@
          framework
          racket/pretty
          drracket/tool
-         (only-in "emit.rkt" make-viewer-track art-lang->tracks note-art->tracks track-max-col DEFAULT-COLS)
+         (only-in "emit.rkt" make-viewer-track score-text->state note-art->tracks track-max-col DEFAULT-COLS)
          (only-in "chuck-audio.rkt" realize-art->notes)
          (only-in "score-snip.rkt" score-snip%)
          (only-in "dance-snip.rkt" dance-snip%))
@@ -111,7 +111,7 @@
       (cond
         ;; the editor's own serialization -> rebuild the real multi-track editor,
         ;; losslessly and without a subprocess
-        [(regexp-match? #px"^\\s*score_editor\\s*:" art) (art-lang->editor txt)]
+        [(regexp-match? #px"^\\s*score(_editor)?\\b[^:\n]*:" art) (art-lang->editor txt)]
         ;; ordinary voiced music -> editable NOTES tracks (one per voice);
         ;; non-note art (manual/registration/dynamics) is kept verbatim in `pre`
         [else
@@ -139,7 +139,7 @@
             (send txt end-edit-sequence)])]))))
 
 ;; --- lossless round-trip via the editor's art language --------------------
-;; replace a selected `score COLS:` art-language program with the exact editor
+;; replace a selected `score:` or `score_editor:` block with the exact editor
 ;; it encodes
 (define (art-lang->editor txt)
   (with-handlers ([(lambda (_) #t)
@@ -154,10 +154,8 @@
        (message-box "Convert art language → editor" "Select the `score_editor:` program first." #f '(ok))]
       [else
        (define sel (send txt get-text start end))
-       (define-values (tracks cols pre post) (art-lang->tracks sel))
-       ;; it came from `score_editor:` syntax, so it should embed back as that --
-       ;; check Reflected
-       (define snip (new score-snip% [tracks tracks] [cols cols] [pre pre] [post post] [reflected #t]))
+       (define-values (tracks cols pre post reflected) (score-text->state sel))
+       (define snip (new score-snip% [tracks tracks] [cols cols] [pre pre] [post post] [reflected reflected]))
        ;; keep the block's own indentation: whatever whitespace led the selection
        ;; goes back in front of the snip, so it sits at the column `score_editor:`
        ;; sat at

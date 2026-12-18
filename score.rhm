@@ -1,0 +1,68 @@
+#lang rhombus/and_meta
+
+// `score:` is a score editor written as text: it plays as the music it holds,
+// as the editor itself does when it sits in a program.
+//
+//   score:
+//     pre:
+//       tempo 100
+//     notes melody:
+//       at [interval 0 1]: note c 0 4
+//     code:
+//       at [interval 0 4]:
+//         motif_1
+//     viewer ~muted:
+//       theme_1
+//
+// See emit.rkt for the whole format.
+
+import:
+  lib("tonart4/main.rhm") open
+  meta:
+    lib("score_dance_editor/unparsed.rkt") as up
+export:
+  score
+  unparsed
+  meta:
+    track_voice
+    is_muted
+
+meta:
+  fun is_option(t): t.unwrap() is_a Keyword
+  fun head_terms(e): match e | '$_ $t ...: $_; ...': [t, ...] | ~else: []
+  // a track's voice terms: what comes before its options
+  fun track_voice(e):
+    for List (t in head_terms(e)):
+      break_when is_option(t)
+      t
+  fun is_muted(e):
+    for any (t in head_terms(e)): is_option(t) && t.unwrap() == #'~muted
+  fun part_name(e):
+    match e | '$(name :: Identifier) $_ ...: $_; ...': name.unwrap() | ~else: #false
+  // one part of the score -> the music it plays
+  fun part_music(e):
+    def name = part_name(e)
+    def body = body_of(e)
+    cond
+    | name == #'pre || name == #'post: body
+    | name == #'viewer && is_muted(e): []
+    | [#'notes, #'dance, #'juggle, #'code, #'viewer].contains(name):
+        match track_voice(e)
+        | []: body
+        | [v, ...]:
+            def [g, ...] = body
+            ['at [voice $v ...]: $g; ...']
+    | to_string(e) == ".": []
+    | ~else: syntax_meta.error("not part of a score", e)
+
+define_rewriter score:
+  fun (stx):
+    match List.append(& body_of(stx).map(part_music))
+    | []: []
+    | [g, ...]: ['at []: $g; ...']
+
+// code the editor holds that can't be written as a block
+define_rewriter unparsed:
+  fun (stx):
+    match stx
+    | 'unparsed $(s :: String)': List(& up.#{string->groups}(s.unwrap(), s))

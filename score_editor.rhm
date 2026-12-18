@@ -1,6 +1,7 @@
 #lang rhombus/and_meta
 
-// Unwrap the score-dance-editor's serialization into plain Art-4.
+// Unwrap the score-dance-editor's "Reflected" serialization into plain Art-4.
+// (The ordinary `score:` form, which plays as music directly, is in score.rhm.)
 //
 // The editor serializes to a self-contained `score_editor` embedding wrapping
 // an `ix__` of one EMBEDDING per track (see score_dance_editor/emit.rkt
@@ -29,10 +30,13 @@
 
 import:
   lib("tonart4/main.rhm") open
+  "score.rhm" open
   meta:
     lib("score_dance_editor/editor-image-spawn.rkt") as ei  // render the editor PNG (in its own process; gui loads once)
     lib("shrubbery/print.rkt") as sp                         // the editor node's own source
-export: all_defined
+export:
+  all_defined
+  all_from("score.rhm")
 
 // the self-contained wrapper + the track embeddings hold their body; the leaf
 // holds real art code UNCOMPILED (an object is inert -- interp keeps it without
@@ -61,10 +65,6 @@ meta:
     | 'code $_ ...: $_; ...':   #true
     | 'viewer $_ ...: $_; ...': #true
     | ~else:                   #false
-  // a track embedding's voice terms ([v ...] or []); pattern-matched, since
-  // args_of would also capture the trailing block
-  fun track_voice(e):
-    match e | '$_ $v ...: $_; ...': [v, ...] | ~else: []
   // one track embedding node -> its (voice-wrapped) body, lifted a level up.
   // `outer` is the score_editor node's own coordinates -- merged in so anything
   // the editor sits under (`at [interval …]: score_editor: …`, a voice, …)
@@ -109,7 +109,7 @@ define_mapping_rewriter interpret_quoted_art over quoted_art:
 // (editor -> a picture of itself).  Mirrors `rewrite_in_music`'s own shape.
 define_mapping_rewriter editor_to_music over score_editor:
   fun (stx, ed):
-    def [it, ...] = rewrite_in(inner_of(ed), ['unwrap_tracks', 'interpret_quoted_art'])
+    def [it, ...] = rewrite_in(inner_of(ed).filter(~skip: is_muted), ['unwrap_tracks', 'interpret_quoted_art'])
     [set_ctxt('music: $it ; ...', get_ctxt(ed))]
 
 // the old name, kept so existing programs keep working

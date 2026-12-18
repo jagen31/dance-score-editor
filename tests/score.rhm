@@ -1,0 +1,64 @@
+#lang rhombus/and_meta
+
+// `score:` plays as the music the editor holds
+
+import:
+  tonart4 open
+  score_dance_editor/score_editor open
+
+// every note and tempo, with its coordinates
+define_realizer show:
+  fun (ctxt):
+    def found = context_ref_all_nested(ctxt, #'note) ++ context_ref_all_nested(ctxt, #'tempo)
+    fun line(e):
+      def coords = remove_from_ctxt(get_ctxt(e), #'art_id).map(to_string).sort()
+      to_string(coords) +& " " +& to_string(e)
+    to_string(found.map(line).sort())
+
+define_art motif:
+  at [interval 0 1]: note g 0 4
+
+check:
+  realize show:
+    at [interval 4 8]:
+      score ~cols 40:
+        pre:
+          tempo 100
+        notes melody ~octave 1 ~rows 25 ~top -3:
+          at [interval 0 1]: note c 0 4
+        notes ~rows 20:
+          .
+        code bass:
+          at [interval 1 2]:
+            motif
+        viewer ~muted:
+          note a 0 4
+        viewer:
+          unparsed "motif // a comment"
+  ~is realize show:
+    at [interval 4 8]:
+      at []:
+        tempo 100
+        at [voice melody]:
+          at [interval 0 1]: note c 0 4
+        at [voice bass]:
+          at [interval 1 2]: motif
+        motif
+
+// the "Reflected" editor leaves its muted viewers out too
+check:
+  realize show:
+    score_editor ~cols 40:
+      ix__:
+        notes melody ~rows 25:
+          at [interval 0 1]: note c 0 4
+        viewer ~muted:
+          quoted_art:
+            motif
+        viewer bass:
+          quoted_art:
+            motif
+    editor_to_music
+  ~is realize show:
+    at [voice melody]: at [interval 0 1]: note c 0 4
+    at [voice bass]: motif

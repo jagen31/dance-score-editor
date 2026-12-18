@@ -20,6 +20,7 @@
          track-emit join-art track-max-col tracks->art-string window-tracks
          dance-pose->art make-viewer-track
          tracks->art-lang art-lang->tracks note-art->tracks
+         state->score-text score-text->state normalize-code
          read-score-data read-dance-data)
 
 ;; --- facing enum (the index is the persisted format) ---------------------
@@ -120,10 +121,13 @@
          (for/list ([l (in-list (string-split s "\n"))]) (string-append "  " l "\n"))))
 
 ;; --- per-type emission ---------------------------------------------------
+;; by column, then low to high, so the same notes always print the same way
+(define (note-key<? a b)
+  (or (< (car a) (car b)) (and (= (car a) (car b)) (> (cdr a) (cdr b)))))
 (define (notes-art data oct-shift)
   (define note-str
     (apply string-append
-           (for/list ([k (in-list (sort (hash-keys data) (lambda (a b) (< (car a) (car b)))))])
+           (for/list ([k (in-list (sort (hash-keys data) note-key<?))])
              (define-values (letter oct) (row->pitch (cdr k) oct-shift))
              (define len (car (hash-ref data k))) (define acc (cdr (hash-ref data k)))
              (format "at [interval ~a ~a]: note ~a ~a ~a\n"
@@ -237,38 +241,32 @@
                     (+ 2 (apply max 0 (map (lambda (v) (vector-ref v 1)) notes)))))
   (track 'viewer "" data 0 rows))
 
-;; --- the score editor's art language --------------------------------------
-;; A self-contained `score_editor` embedding wrapping an `ix__` (tonart's
-;; indexing sequence form) of one EMBEDDING per track.  `notes` and `dance`
-;; carry inert positioned art directly (unquoted); `code`, `viewer`, `pre` and
-;; `post` carry their art inside a `quoted_art:` block.  `quoted_art` is an
-;; object, so the art code inside it stays UNCOMPILED (generative forms,
-;; motifs, rewriters don't run) until `unwrap_editor` evaluates it at the
-;; block's coordinates (see score_editor.rhm's `unwrap_editor` in this package).
+;; --- the score editor's text ----------------------------------------------
+;; One text form for the whole editor, under either of two heads:
 ;;
-;;   score_editor:
-;;     ix__:
-;;       pre:
-;;         quoted_art:
-;;           dynamic mf                       // omitted when empty
-;;       notes melody:                        // `TYPE [voice]:` per track
-;;         at [interval 0 1]: note c 0 4
-;;         at [interval 1 2]: note d 1 4
-;;       dance:
-;;         at [facing towards]: at [interval 0 1]: arm_diagram 6 6
-;;       code melody:
-;;         at [interval 0 1]:
-;;           quoted_art:
-;;             motif_1
-;;       viewer organ:
-;;         quoted_art:
-;;           organ_map
+;;   score ~cols 40:                      // plays as the music it holds
+;;     pre:
+;;       tempo 100
+;;     notes melody ~octave 1 ~rows 25:
+;;       at [interval 0 1]: note c 0 4
+;;     dance:
+;;       at [facing towards]: at [interval 0 1]: arm_diagram 6 6
+;;     code melody:
+;;       at [interval 0 1]:
+;;         motif_1
+;;     viewer ~muted:
+;;       theme_1
 ;;
-;; It round-trips through the real shrubbery parser: notes / poses come off the
-;; datum, and each `quoted_art:` block comes back verbatim via
-;; `shrubbery-syntax->string`.
+;; `score_editor:` is the "Reflected" editor: the same tracks inside an `ix__:`,
+;; with code under `quoted_art:` so it stays uncompiled until `editor_to_music`.
+;;
+;; Options record what the music does not say, and are left out at their
+;; defaults: ~cols (timeline width), ~octave, ~rows and ~top (the staff), ~muted.
+;; Code that can't stand as a block (it doesn't parse, or is only a comment) is
+;; kept as `unparsed "..."`.  A viewer's drawn notes are not saved; they are
+;; realized again from its code.
 
-;; --- printer: tracks -> art-language text ---
+;; --- printer ---
 ;; indent every line of `s` by `n` spaces (trimming outer blank lines)
 (define (reindent s n)
   (define pad (make-string n #\space))
@@ -277,43 +275,101 @@
                "\n"))
 ;; `head:` with `body` nested two spaces under it
 (define (embedding-text head body) (format "~a:\n~a" head (reindent body 2)))
-;; a `quoted_art:` block holding art code verbatim
-(define (quoted-art-block code) (embedding-text "quoted_art" code))
-(define (track-embedding-body t)
-  (define d (track-data t))
-  (case (track-type t)
-    [(notes) (notes-art d (track-oct t))]
-    [(dance) (dance-art d)]
-    [(juggle) (juggle-art d)]
-    [(code)
-     (string-join
-      (for/list ([col (in-list (sort (hash-keys d) <))])
-        (define v (hash-ref d col))
-        (embedding-text (format "at [interval ~a ~a]" (q-str col) (q-str (+ col (vector-ref v 0))))
-                        (quoted-art-block (vector-ref v 1))))
-      "\n")]
-    [(viewer) (quoted-art-block (hash-ref d 'code ""))]))
-(define (track->embedding t)
-  (define voice (string-trim (track-voice t)))
-  (define type (symbol->string (track-type t)))
-  (define head (if (string=? voice "") type (string-append type " " voice)))
-  ;; an empty track still needs its header (and a non-empty block) so its type
-  ;; and voice round-trip; a bare `music_rest` is inert once unwrapped
-  (define body (string-trim (track-embedding-body t)))
-  (embedding-text head (if (string=? body "") "music_rest" body)))
-(define (verbatim-embedding name text)
-  (and (not (string=? (string-trim text) ""))
-       (embedding-text (symbol->string name) (quoted-art-block text))))
-(define (tracks->art-lang tracks cols pre post)
-  (define parts (filter values (append (list (verbatim-embedding 'pre pre))
-                                        (map track->embedding tracks)
-                                        (list (verbatim-embedding 'post post)))))
-  (string-append (embedding-text "score_editor" (embedding-text "ix__" (string-join parts "\n"))) "\n"))
 
-;; --- reader: art-language text -> (values tracks cols pre post) ---
-(define (i x) (inexact->exact (round x)))
-(define (interval->col v) (i (* v 4)))                 ; inverse of q-str
-(define (pitch->row letter oct)                        ; inverse of row->pitch (oct-shift 0)
+;; code up to blank lines around it and trailing space, which mean nothing
+(define (normalize-code s)
+  (define lines (map (lambda (l) (if (string=? (string-trim l) "") "" l)) (string-split s "\n" #:trim? #f)))
+  (string-trim (string-join (dropf lines (lambda (l) (string=? l ""))) "\n") #:left? #f))
+
+;; `code` as the body of a block
+(define (code-body code)
+  (define c (normalize-code code))
+  (cond
+    [(string=? c "") "."]
+    [(equal? c (with-handlers ([exn:fail? (lambda (_) #f)])
+                 (block-code (group-block-stx (cadr (syntax->list (parse-all (open-input-string (embedding-text "x" c)))))))))
+     c]
+    [else (format "unparsed ~a" (string-literal c))]))
+(define (string-literal s)
+  (string-append
+   "\""
+   (apply string-append
+          (for/list ([c (in-string s)])
+            (case c [(#\\) "\\\\"] [(#\") "\\\""] [(#\newline) "\\n"] [(#\tab) "\\t"] [(#\return) "\\r"]
+              [else (string c)])))
+   "\""))
+
+(define (option name v default) (if (equal? v default) "" (format " ~~~a ~a" name v)))
+(define (track-head t)
+  (define voice (string-trim (track-voice t)))
+  (define d (track-data t))
+  (string-append
+   (symbol->string (track-type t))
+   (if (string=? voice "") "" (string-append " " voice))
+   (option "octave" (track-oct t) 0)
+   (option "rows" (track-rows t) (default-rows (track-type t) d))
+   (option "top" (track-top t) 0)
+   (if (viewer-muted? t) " ~muted" "")))
+(define (track->text t reflected)
+  (define d (track-data t))
+  (define (code c) (if reflected (embedding-text "quoted_art" (code-body c)) (code-body c)))
+  (define body
+    (case (track-type t)
+      [(notes) (notes-art d (track-oct t))]
+      [(dance) (dance-art d)]
+      [(juggle) (juggle-art d)]
+      [(code)
+       (string-join
+        (for/list ([col (in-list (sort (hash-keys d) <))])
+          (define v (hash-ref d col))
+          (embedding-text (format "at [interval ~a ~a]" (q-str col) (q-str (+ col (vector-ref v 0))))
+                          (code (vector-ref v 1))))
+        "\n")]
+      [(viewer) (code (hash-ref d 'code ""))]))
+  ;; an empty track keeps its header; `.` is the empty placeholder art
+  (embedding-text (track-head t) (if (string=? (string-trim body) "") "." body)))
+
+(define (state->score-text tracks cols pre post reflected)
+  (define (verbatim name text)
+    (if (string=? (string-trim text) "")
+        '()
+        (list (embedding-text name (if reflected (embedding-text "quoted_art" (code-body text)) (code-body text))))))
+  (define parts (append (verbatim "pre" pre)
+                        (for/list ([t (in-list tracks)]) (track->text t reflected))
+                        (verbatim "post" post)))
+  (define body (if (null? parts) "." (string-join parts "\n")))
+  (define opts (option "cols" cols (default-cols tracks)))
+  (string-append
+   (if reflected
+       (embedding-text (string-append "score_editor" opts) (embedding-text "ix__" body))
+       (embedding-text (string-append "score" opts) body))
+   "\n"))
+(define (tracks->art-lang tracks cols pre post) (state->score-text tracks cols pre post #t))
+
+(define (default-rows type data) (if (eq? type 'notes) (rows-for-notes data) DEFAULT-ROWS))
+(define (rows-for-notes d)
+  (max DEFAULT-ROWS (+ 2 (apply max 0 (map cdr (hash-keys d))))))
+;; from what the text holds, so not a viewer's drawn notes
+(define (default-cols tracks)
+  (max DEFAULT-COLS
+       (+ 2 (apply max 0 (for/list ([t (in-list tracks)] #:unless (eq? 'viewer (track-type t)))
+                           (track-max-col t))))))
+
+;; --- reader ---
+;; Strict: anything the editor has no place for is an error, never dropped.
+(define (cell v)                                         ; inverse of q-str
+  (define c (and (real? v) (inexact->exact (* v 4))))
+  (unless (and c (integer? c) (>= c 0))
+    (error 'score "the editor has no column for beat ~a (it works in quarters of a beat)" v))
+  c)
+(define (span s e)
+  (define n (- (cell e) (cell s)))
+  (unless (> n 0) (error 'score "[interval ~a ~a] has no length" s e))
+  n)
+(define (put! h k v what)
+  (when (hash-has-key? h k) (error 'score "two ~a in the same place, at beat ~a" what (q-str (if (pair? k) (car k) k))))
+  (hash-set! h k v))
+(define (pitch->row letter oct)                          ; inverse of row->pitch (oct-shift 0)
   (- 14 (+ (* 7 (- oct 4)) (letter->index (symbol->string letter)))))
 (define (leading-spaces l)
   (let loop ([n 0]) (if (and (< n (string-length l)) (char=? (string-ref l n) #\space)) (loop (add1 n)) n)))
@@ -330,11 +386,22 @@
 (define (group-head-sym g)
   (define d (syntax->datum g))
   (and (pair? d) (eq? 'group (car d)) (pair? (cdr d)) (cadr d)))
-;; the art text of the first `quoted_art:` block among `groups`, dedented
-(define (quoted-art-code groups)
-  (or (for/or ([g (in-list groups)])
-        (and (eq? 'quoted_art (group-head-sym g)) (block-text (group-block-stx g))))
-      ""))
+(define (unsupported g) (error 'score "the editor can't hold this: ~a" (string-trim (shrubbery-syntax->string g))))
+
+;; the code held by a block: verbatim and dedented, or the string it was kept as
+(define (block-code blk)
+  (match (map syntax->datum (block-groups-stx blk))
+    [(list '(group (op |.|))) ""]
+    [(list (list 'group 'unparsed (? string? s))) s]
+    [_ (block-text blk)]))
+(define (track-code blk reflected)
+  (define groups (block-groups-stx blk))
+  (cond
+    [(not reflected) (block-code blk)]
+    [(and (= 1 (length groups)) (eq? 'quoted_art (group-head-sym (car groups))))
+     (block-code (group-block-stx (car groups)))]
+    [(andmap filler? (map syntax->datum groups)) ""]
+    [else (error 'score "`~a` needs its code under `quoted_art:`" (string-trim (shrubbery-syntax->string blk)))]))
 (define (block-text blk)
   (cond
     [(not blk) ""]
@@ -347,77 +414,109 @@
       (string-join (for/list ([l (in-list body)])
                      (if (>= (string-length l) ind) (substring l ind) (string-trim l))) "\n")
       "\n")]))
-(define (embedding->track g head)
-  (define voice (if (>= (length head) 2) (format "~a" (cadr head)) ""))
-  (define groups (block-groups-stx (group-block-stx g)))
-  (case (car head)
+
+;; head parts after the name -> (values voice-string option-hash)
+(define (head-options parts allowed)
+  (define-values (voice opts) (splitf-at parts (lambda (p) (not (option-name p)))))
+  (values
+   (string-join (map (lambda (p) (format "~a" p)) voice) " ")
+   (let loop ([ps opts] [h (hasheq)])
+     (cond
+       [(null? ps) h]
+       [else
+        (define name (option-name (car ps)))
+        (unless (memq name allowed) (error 'score "unknown option ~~~a" (or name (car ps))))
+        (match (cdr ps)
+          [rest #:when (eq? name 'muted) (loop rest (hash-set h name #t))]
+          [(list (? exact-integer? n) rest ...) (loop rest (hash-set h name n))]
+          [(list '(op -) (? exact-integer? n) rest ...) (loop rest (hash-set h name (- n)))]
+          [_ (error 'score "option ~~~a needs a whole number" name)])]))))
+(define (option-name p) (and (keyword? p) (string->symbol (keyword->string p))))
+
+(define (filler? d) (member d '((group music_rest) (group (op |.|)))))
+(define (embedding->track g reflected)
+  (define head (group-head g))
+  (define type (car head))
+  (define-values (voice opts)
+    (head-options (cdr head) (if (eq? type 'viewer) '(octave rows top muted) '(octave rows top))))
+  (define oct (hash-ref opts 'octave 0))
+  (define blk (group-block-stx g))
+  (define data (make-hash))
+  (define (each! f) (for ([c (in-list (block-groups-stx blk))] #:unless (filler? (syntax->datum c))) (f c (syntax->datum c))))
+  (case type
     [(notes)
-     (define data (make-hash))
-     (for ([n (in-list groups)])
-       (match (syntax->datum n)
-         [(list 'group 'at (list 'brackets (list 'group 'interval s e))
-                (list 'block (list 'group 'note letter acc oct)))
-          (hash-set! data (cons (interval->col s) (pitch->row letter oct))
-                     (cons (- (interval->col e) (interval->col s)) acc))]
-         [_ (void)]))                    ; music_rest fillers carry no grid data
-     (track 'notes voice data 0 (rows-for-notes data))]
+     (each! (lambda (c d)
+              (match d
+                [(list 'group 'at (list 'brackets (list 'group 'interval s e))
+                       (list 'block (list 'group 'note letter acc ...  o)))
+                 #:when (and (memq letter '(a b c d e f g)) (exact-integer? o))
+                 (define a (match acc [(list (? exact-integer? a)) a] [(list '(op -) (? exact-integer? a)) (- a)] [_ (unsupported c)]))
+                 (put! data (cons (cell s) (pitch->row letter (- o oct))) (cons (span s e) a) "copies of one note")]
+                ;; the editor works rests out from the notes
+                [(list 'group 'at (list 'brackets (list 'group 'interval _ _)) (list 'block '(group music_rest))) (void)]
+                [_ (unsupported c)])))]
     [(dance)
-     (define data (make-hash))
-     (for ([p (in-list groups)])
-       (match (syntax->datum p)
-         [(list 'group 'at (list 'brackets (list 'group 'facing facing))
-                (list 'block (list 'group 'at (list 'brackets (list 'group 'interval s _))
-                                   (list 'block (list 'group 'arm_diagram l r)))))
-          (hash-set! data (interval->col s) (vector l r facing))]
-         [_ (void)]))
-     (track 'dance voice data 0 DEFAULT-ROWS)]
+     (each! (lambda (c d)
+              (match d
+                [(list 'group 'at (list 'brackets (list 'group 'facing facing))
+                       (list 'block (list 'group 'at (list 'brackets (list 'group 'interval s e))
+                                          (list 'block (list 'group 'arm_diagram (? real? l) (? real? r))))))
+                 #:when (and (memq facing '(towards right away left)) (= 1 (span s e)))
+                 (put! data (cell s) (vector l r facing) "poses")]
+                [_ (unsupported c)])))]
     [(juggle)
-     (define data (make-hash))
-     (for ([p (in-list groups)])
-       (match (syntax->datum p)
-         [(list 'group 'at (list 'brackets (list 'group 'interval s _)) (list-rest 'block items))
-          (define arms (or (for/or ([it (in-list items)]) (match it [(list 'group 'arms a) a] [_ #f])) 'sides))
-          (define th (for/or ([it (in-list items)]) (match it [(list 'group 'throw h k) (list h k)] [_ #f])))
-          (hash-set! data (interval->col s)
-                     (vector arms (if th (car th) 'right) (if th (cadr th) 'hold)))]
-         [_ (void)]))
-     (track 'juggle voice data 0 DEFAULT-ROWS)]
+     (each! (lambda (c d)
+              (match d
+                [(list 'group 'at (list 'brackets (list 'group 'interval s e))
+                       (list 'block (list 'group 'arms a) throw ...))
+                 #:when (= 1 (span s e))
+                 (define th (match throw ['() '(right hold)] [(list (list 'group 'throw h k)) (list h k)] [_ (unsupported c)]))
+                 (put! data (cell s) (vector a (car th) (cadr th)) "figures")]
+                [_ (unsupported c)])))]
     [(code)
-     (define data (make-hash))
-     (for ([c (in-list groups)])
-       (match (syntax->datum c)
-         [(list 'group 'at (list 'brackets (list 'group 'interval s e)) (list-rest 'block _))
-          (hash-set! data (interval->col s)
-                     (vector (- (interval->col e) (interval->col s))
-                             (quoted-art-code (block-groups-stx (group-block-stx c)))))]
-         [_ (void)]))
-     (track 'code voice data 0 DEFAULT-ROWS)]
+     (each! (lambda (c d)
+              (match d
+                [(list 'group 'at (list 'brackets (list 'group 'interval s e)) (list-rest 'block _))
+                 (put! data (cell s) (vector (span s e) (track-code (group-block-stx c) reflected)) "pieces of code")]
+                [_ (unsupported c)])))]
     [(viewer)
-     (define data (make-hash))
-     (hash-set! data 'code (quoted-art-code groups))
+     (hash-set! data 'code (track-code blk reflected))
      (hash-set! data 'notes '())
-     (hash-set! data 'muted #f)
-     (track 'viewer voice data 0 DEFAULT-ROWS)]))
-(define (rows-for-notes d)
-  (max DEFAULT-ROWS (+ 2 (apply max 0 (map cdr (hash-keys d))))))
-(define (art-lang->tracks text)
+     (hash-set! data 'muted (hash-ref opts 'muted #f))]
+    [else (unsupported g)])
+  (define t (track type voice data oct (hash-ref opts 'rows (default-rows type data))))
+  (set-track-top! t (hash-ref opts 'top 0))
+  t)
+
+;; -> (values tracks cols pre post reflected)
+(define (score-text->state text)
   (define top (syntax->list (parse-all (open-input-string text))))
-  (define se (and top (= 2 (length top)) (cadr top)))
-  (unless (and se (eq? 'score_editor (group-head-sym se)))
-    (error 'art-lang->tracks "not a `score_editor:` art-language program"))
-  (define se-children (block-groups-stx (group-block-stx se)))
-  (define ix (for/or ([g (in-list se-children)]) (and (eq? 'ix__ (group-head-sym g)) g)))
-  (define embeddings (if ix (block-groups-stx (group-block-stx ix)) se-children))
-  (define pre "") (define post "") (define tracks '())
-  (for ([g (in-list embeddings)])
-    (define head (group-head g))
-    (case (car head)
-      [(pre) (set! pre (quoted-art-code (block-groups-stx (group-block-stx g))))]
-      [(post) (set! post (quoted-art-code (block-groups-stx (group-block-stx g))))]
-      [else (set! tracks (cons (embedding->track g head) tracks))]))
-  (set! tracks (reverse tracks))
-  (define maxc (apply max 0 (map track-max-col tracks)))
-  (values tracks (max DEFAULT-COLS (+ maxc 2)) pre post))
+  (define g (and top (= 2 (length top)) (cadr top)))
+  (define name (and g (group-head-sym g)))
+  (unless (and (memq name '(score score_editor)) (group-block-stx g))
+    (error 'score "not a `score:` or `score_editor:` block"))
+  (define reflected (eq? name 'score_editor))
+  (define-values (extra opts) (head-options (cdr (group-head g)) '(cols)))
+  (unless (string=? extra "") (error 'score "unexpected `~a` after `~a`" extra name))
+  (define children (block-groups-stx (group-block-stx g)))
+  (define parts
+    (if (and reflected (= 1 (length children)) (eq? 'ix__ (group-head-sym (car children))))
+        (block-groups-stx (group-block-stx (car children)))
+        children))
+  (define pre #f) (define post #f)
+  (define tracks
+    (for/fold ([acc '()] #:result (reverse acc)) ([p (in-list parts)] #:unless (filler? (syntax->datum p)))
+      (define (code) (track-code (group-block-stx p) reflected))
+      (case (group-head-sym p)
+        [(pre) (when (or pre (pair? acc)) (error 'score "`pre:` goes first, once")) (set! pre (code)) acc]
+        [(post) (when post (error 'score "more than one `post:`")) (set! post (code)) acc]
+        [else (when post (error 'score "`post:` goes last")) (cons (embedding->track p reflected) acc)])))
+  (values tracks
+          (max (hash-ref opts 'cols 0) (if (hash-ref opts 'cols #f) 1 (default-cols tracks)))
+          (or pre "") (or post "") reflected))
+(define (art-lang->tracks text)
+  (define-values (tracks cols pre post reflected) (score-text->state text))
+  (values tracks cols pre post))
 
 ;; --- reader: REGULAR (inlined) music -> editable notes tracks --------------
 ;; The lossy `art -> editor` path (menu "Convert selection -> editor"): turn
@@ -426,6 +525,7 @@
 ;; read-only).  Non-note material (a voice's `manual`, a bare registration, a
 ;; `dynamic`/`time_sig`) can't live on a staff, so it's kept VERBATIM in `pre`
 ;; and re-emitted around the tracks -- the organ/routing survives a round-trip.
+(define (interval->col v) (inexact->exact (round (* v 4))))
 (define (note-datum? d)
   (match d
     [(list 'group 'at (list 'brackets (list 'group 'interval _ _)) (list-rest 'block bs))
