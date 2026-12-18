@@ -6,7 +6,7 @@
 ;; editor's art language (emit.rkt).  programmart supplies the shared ChucK-MIDI
 ;; generator (private/chuck-midi.rkt) the score snip's playback rides.  tonart4
 ;; supplies the Art-4 forms `score_editor.rhm`'s `unwrap_editor` rewriter builds on.
-(define deps '("base" "gui-lib" "draw-lib" "drracket-plugin-lib" "shrubbery-lib"
+(define deps '("base" "gui-lib" "draw-lib" "jongle-lib" "drracket-plugin-lib" "shrubbery-lib"
                "wxme-lib" "programmart" "tonart4"))
 (define build-deps '())
 

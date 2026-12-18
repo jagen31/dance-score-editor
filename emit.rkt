@@ -11,12 +11,13 @@
 
 (require racket/list racket/string racket/vector racket/match shrubbery/parse shrubbery/print)
 
-(provide (struct-out track) make-track copy-track
+(provide (struct-out track) make-track copy-track juggle-arms-index
          FACINGS facing->index index->facing
          DEFAULT-COLS DEFAULT-ROWS QUARTER-PER-COL LETTERS
          row->pitch pitch->row accidental->str q-str indent-lines
-         notes-art dance-art code-art track-body-art viewer-muted?
-         track-emit join-art track-max-col tracks->art-string
+         notes-art dance-art juggle-art code-art track-body-art viewer-muted?
+         JUGGLE-ARMS JUGGLE-THROWS juggle-throw-index juggle-throw-label
+         track-emit join-art track-max-col tracks->art-string window-tracks
          dance-pose->art make-viewer-track
          tracks->art-lang art-lang->tracks note-art->tracks
          read-score-data read-dance-data)
@@ -27,8 +28,24 @@
   (or (for/first ([x (in-vector FACINGS)] [i (in-naturals)] #:when (eq? x f)) i) 0))
 (define (index->facing i) (vector-ref FACINGS (modulo i 4)))
 
+;; --- juggle enums (the indices are the persisted format) -----------------
+;; A juggle figure is (vector arms hand kind): arms one of JUGGLE-ARMS; a throw
+;; (hand kind) one of JUGGLE-THROWS, where kind `hold` means no ball thrown
+;; (the figure just sets the arms).  Emitted as jongle's `arms` / `throw`.
+(define JUGGLE-ARMS (vector 'sides 'left_over_right 'right_over_left))
+(define JUGGLE-THROWS
+  (vector '(right cross) '(right up) '(right shuttle)
+          '(left cross) '(left up) '(left shuttle) '(right hold)))
+(define (juggle-throw-index hand kind)
+  (define k (if (eq? kind 'hold) '(right hold) (list hand kind)))
+  (or (for/first ([x (in-vector JUGGLE-THROWS)] [i (in-naturals)] #:when (equal? x k)) i) 0))
+(define (juggle-throw-label hand kind)
+  (if (eq? kind 'hold) "hold" (format "~a ~a" (if (eq? hand 'left) "L" "R") kind)))
+(define (juggle-arms-index a)
+  (or (for/first ([x (in-vector JUGGLE-ARMS)] [i (in-naturals)] #:when (eq? x a)) i) 0))
+
 ;; --- track model ---------------------------------------------------------
-;; type: 'notes | 'dance | 'code | 'viewer ; data: type-specific mutable hash
+;; type: 'notes | 'dance | 'juggle | 'code | 'viewer ; data: type-specific mutable hash
 ;; `top` is the staff's first visible row (0 = the default top; negative once the
 ;; staff is extended UPWARD).  An #:auto field, so every constructor call is unchanged.
 (struct track (type [voice #:mutable] data [oct #:mutable] [rows #:mutable]
@@ -53,11 +70,39 @@
   (define data (track-data t))
   (case (track-type t)
     [(notes) (apply max -1 (for/list ([(k v) (in-hash data)]) (+ (car k) (car v) -1)))]
-    [(dance) (apply max -1 (hash-keys data))]
+    [(dance juggle) (apply max -1 (hash-keys data))]
     [(code)  (apply max -1 (for/list ([(k v) (in-hash data)]) (+ k (vector-ref v 0) -1)))]
     [(viewer) (apply max -1 (for/list ([v (in-list (hash-ref data 'notes '()))])
                               (+ (vector-ref v 0) (vector-ref v 2) -1)))]
     [else -1]))
+
+;; copies of `tracks` holding only the data in columns [lo, hi), shifted so `lo`
+;; becomes column 0 -- for playing / looping a selected time range.
+(define (window-tracks tracks lo hi) (for/list ([t (in-list tracks)]) (window-track t lo hi)))
+(define (window-track t lo hi)
+  (define src (track-data t))
+  (define h (make-hash))
+  (define (keep? c) (and (>= c lo) (< c hi)))
+  (define (cp v) (if (vector? v) (vector-copy v) v))
+  (case (track-type t)
+    [(notes)
+     (for ([(k v) (in-hash src)] #:when (keep? (car k)))
+       (hash-set! h (cons (- (car k) lo) (cdr k)) (cp v)))]
+    [(dance juggle code)
+     (for ([(k v) (in-hash src)] #:when (keep? k)) (hash-set! h (- k lo) (cp v)))]
+    [(viewer)
+     ;; a viewer's generative SOURCE can't be sliced by column, so a windowed
+     ;; viewer plays its windowed realized notes (the staff view) instead --
+     ;; emitted as a notes track below.  A muted viewer contributes nothing.
+     (unless (hash-ref src 'muted #f)
+       (for ([v (in-list (hash-ref src 'notes '()))] #:when (keep? (vector-ref v 0)))
+         (hash-set! h (cons (- (vector-ref v 0) lo) (vector-ref v 1))
+                    (cons (vector-ref v 2) (vector-ref v 3)))))]
+    [else (for ([(k v) (in-hash src)]) (hash-set! h k (cp v)))])
+  (define out-type (if (eq? (track-type t) 'viewer) 'notes (track-type t)))
+  (define c (track out-type (track-voice t) h (track-oct t) (track-rows t)))
+  (set-track-top! c (track-top t))
+  c)
 
 ;; --- pitch / formatting helpers ------------------------------------------
 ;; row + octave shift -> (values pitch-letter octave).  Row 12 is E4.
@@ -107,6 +152,17 @@
                    (vector-ref v 2) (q-str col) (q-str (add1 col))
                    (vector-ref v 0) (vector-ref v 1)))))
 
+;; jongle figures: each column's `arms` (always -- explicit beats out implied)
+;; and its `throw` (unless it's a hold)
+(define (juggle-art data)
+  (apply string-append
+         (for/list ([col (in-list (sort (hash-keys data) <))])
+           (define v (hash-ref data col))
+           (string-append
+            (format "at [interval ~a ~a]:\n  arms ~a\n" (q-str col) (q-str (add1 col)) (vector-ref v 0))
+            (if (eq? (vector-ref v 2) 'hold) ""
+                (format "  throw ~a ~a\n" (vector-ref v 1) (vector-ref v 2)))))))
+
 (define (code-art data)
   (apply string-append
          (for/list ([col (in-list (sort (hash-keys data) <))])
@@ -120,6 +176,7 @@
   (case (track-type t)
     [(notes) (notes-art (track-data t) (track-oct t))]
     [(dance) (dance-art (track-data t))]
+    [(juggle) (juggle-art (track-data t))]
     [(code)  (code-art (track-data t))]
     ;; a viewer emits its SOURCE code (it stays generative; the staff is a view)
     [(viewer) (hash-ref (track-data t) 'code "")]))
@@ -130,11 +187,11 @@
   (and (eq? (track-type t) 'viewer) (hash-ref (track-data t) 'muted #f)))
 
 ;; a track's emitted art, wrapped in its voice (if any).  `playable?` drops dance
-;; tracks (arm_diagram isn't bound in the audio realize module).
+;; and juggle tracks (arm_diagram / arms / throw aren't bound in the audio module).
 (define (track-emit t playable?)
   (cond
     [(viewer-muted? t) ""]
-    [(and playable? (eq? (track-type t) 'dance)) ""]
+    [(and playable? (memq (track-type t) '(dance juggle))) ""]
     [else
      (define body (track-body-art t))
      (cond
@@ -227,6 +284,7 @@
   (case (track-type t)
     [(notes) (notes-art d (track-oct t))]
     [(dance) (dance-art d)]
+    [(juggle) (juggle-art d)]
     [(code)
      (string-join
       (for/list ([col (in-list (sort (hash-keys d) <))])
@@ -313,6 +371,17 @@
           (hash-set! data (interval->col s) (vector l r facing))]
          [_ (void)]))
      (track 'dance voice data 0 DEFAULT-ROWS)]
+    [(juggle)
+     (define data (make-hash))
+     (for ([p (in-list groups)])
+       (match (syntax->datum p)
+         [(list 'group 'at (list 'brackets (list 'group 'interval s _)) (list-rest 'block items))
+          (define arms (or (for/or ([it (in-list items)]) (match it [(list 'group 'arms a) a] [_ #f])) 'sides))
+          (define th (for/or ([it (in-list items)]) (match it [(list 'group 'throw h k) (list h k)] [_ #f])))
+          (hash-set! data (interval->col s)
+                     (vector arms (if th (car th) 'right) (if th (cadr th) 'hold)))]
+         [_ (void)]))
+     (track 'juggle voice data 0 DEFAULT-ROWS)]
     [(code)
      (define data (make-hash))
      (for ([c (in-list groups)])
@@ -466,6 +535,11 @@
                (define col (read-int)) (define l (read-int))
                (define r (read-int)) (define fi (read-int))
                (hash-set! data col (vector l r (index->facing fi))))]
+    [(juggle) (for ([_ (in-range (read-int))])
+                (define col (read-int)) (define ai (read-int)) (define ti (read-int))
+                (define th (vector-ref JUGGLE-THROWS (modulo ti (vector-length JUGGLE-THROWS))))
+                (hash-set! data col (vector (vector-ref JUGGLE-ARMS (modulo ai (vector-length JUGGLE-ARMS)))
+                                            (car th) (cadr th))))]
     [(code) (for ([_ (in-range (read-int))])
               (define col (read-int)) (define len (read-int)) (define code (read-str))
               (hash-set! data col (vector (max 1 len) code)))]

@@ -42,6 +42,7 @@ define_embedding pre:          fun (expr): rewrite(body_of(expr))
 define_embedding post:         fun (expr): rewrite(body_of(expr))
 define_embedding notes:        fun (expr): rewrite(body_of(expr))
 define_embedding dance:        fun (expr): rewrite(body_of(expr))
+define_embedding juggle:       fun (expr): rewrite(body_of(expr))
 define_embedding code:         fun (expr): rewrite(body_of(expr))
 define_embedding viewer:       fun (expr): rewrite(body_of(expr))
 define_object quoted_art
@@ -56,6 +57,7 @@ meta:
     | 'post: $_; ...':         #true
     | 'notes $_ ...: $_; ...':  #true
     | 'dance $_ ...: $_; ...':  #true
+    | 'juggle $_ ...: $_; ...': #true
     | 'code $_ ...: $_; ...':   #true
     | 'viewer $_ ...: $_; ...': #true
     | ~else:                   #false

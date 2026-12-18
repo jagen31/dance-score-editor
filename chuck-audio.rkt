@@ -23,6 +23,8 @@
 ;; straight out of ChucK.
 
 (require racket/system racket/file racket/string racket/port
+         wxme
+         "wxme.rkt"  ; registers the score/dance snip readers for headless decode
          (lib "programmart/private/chuck-emit.rkt"))
 
 (provide note->freq note->midi chuck-source IAC-DEVICE
@@ -92,19 +94,47 @@
 ;; given, the temp module also `import`s it `open`, so the art can reference the
 ;; surrounding module's exported bindings (a `theme` rewriter, etc.).  The file
 ;; must EXPORT what you reference, must be SAVED, and importing it re-runs its body.
+
+;; The indented lines under a saved composition's own `import:` block (verbatim),
+;; decoded through the wxme reader (the header text precedes the first snip), or
+;; '() if the file declares none / can't be read.  The realize driver inherits
+;; these, so it sees exactly the vocabulary the composition uses -- any custom art
+;; object included -- without this file enumerating a fixed set.
+(define (composition-import-lines module-file)
+  (with-handlers ([(lambda (_) #t) (lambda (_) '())])
+    (define header
+      (call-with-input-file module-file
+        (lambda (in)
+          (define p (wxme-port->port in))
+          (let loop ([acc '()])
+            (define c (read-char-or-special p))
+            (if (char? c) (loop (cons c acc)) (list->string (reverse acc)))))))
+    (let loop ([ls (string-split header "\n" #:trim? #f)] [in? #f] [acc '()])
+      (cond
+        [(null? ls) (reverse acc)]
+        [(not in?) (loop (cdr ls) (regexp-match? #rx"^import:" (car ls)) acc)]
+        [(regexp-match? #rx"^[ \t]" (car ls)) (loop (cdr ls) #t (cons (car ls) acc))]
+        [(string=? (string-trim (car ls)) "") (loop (cdr ls) #t acc)]
+        [else (reverse acc)]))))
+
 (define (run-realize art-string realizer [module-file #f])
+  (define has-file (and module-file (file-exists? module-file)))
+  (define comp-imports (if has-file (composition-import-lines module-file) '()))
+  (define import-block
+    (cond
+      ;; a saved composition declares its own vocabulary -- inherit it, and add
+      ;; only the realizer module (playback's concern, not the composition's).
+      [(pair? comp-imports)
+       (cons "  lib(\"programmart/audio.rhm\") open" comp-imports)]
+      ;; ad-hoc art with no saved file: the built-in editor vocabulary.
+      [else
+       (list "  lib(\"tonart4/main.rhm\") open"
+             "  lib(\"programmart/audio.rhm\") open"
+             "  lib(\"score_dance_editor/score_editor.rhm\") open")]))
   (define file-lines
-    (append (list "#lang rhombus/and_meta"
-                  "import:"
-                  "  lib(\"tonart4/main.rhm\") open"
-                  "  lib(\"programmart/audio.rhm\") open"
-                  ;; the snips embed AS `score_editor: …`; import the unwrapper so
-                  ;; that syntax realizes.  `editor_to_music` is a no-op on art that
-                  ;; holds no editor, so it is always safe to apply.
-                  "  lib(\"score_dance_editor/score_editor.rhm\") open")
-            (if (and module-file (file-exists? module-file))
-                (list (format "  file(~s) open" module-file))
-                '())
+    (append (list "#lang rhombus/and_meta" "import:")
+            import-block
+            (if has-file (list (format "  file(~s) open" module-file)) '())
             (list (string-append "def result = realize " realizer ":"))
             (for/list ([l (in-list (string-split art-string "\n"))]) (string-append "  " l))
             (list "  editor_to_music")
@@ -116,26 +146,28 @@
     [else
      (with-handlers ([(lambda (_) #t)
                       (lambda (e) (values #f (if (exn? e) (exn-message e) (format "~a" e))))])
-       (define tmp (make-temporary-file "score-realize-~a.rhm"))
-       (call-with-output-file tmp #:exists 'truncate
-         (lambda (o) (for ([l (in-list file-lines)]) (write-string l o) (write-string "\n" o))))
        ;; Run the child in a WRITABLE directory.  Realizers with file side effects
        ;; (danceart renders poses into a relative `dance-figures/`, the strudel
        ;; realizer into `strudel-figures/`) resolve those against the child's cwd;
        ;; DrRacket launched from Finder has cwd `/`, so a relative dir becomes
        ;; `/dance-figures` and make-directory fails read-only.  Use the saved
        ;; composition's own directory (where those figures belong -- next to the
-       ;; piece), falling back to the temp dir for ad-hoc art with no file.
+       ;; piece), falling back to the temp dir for ad-hoc art with no file.  The
+       ;; temp module lives there too, so a relative import the composition
+       ;; declared (e.g. "../sibling.rhm") resolves from the same place it would.
        (define wd
-         (or (and module-file (file-exists? module-file)
+         (or (and has-file
                   (let-values ([(d _n _dir?) (split-path module-file)]) (and (path? d) d)))
              (find-system-path 'temp-dir)))
+       (define tmp (make-temporary-file "score-realize-~a.rhm" #f wd))
+       (call-with-output-file tmp #:exists 'truncate
+         (lambda (o) (for ([l (in-list file-lines)]) (write-string l o) (write-string "\n" o))))
        ;; When the art comes from a saved DrRacket file, that file embeds our
        ;; score/dance snips -- reading it needs the snip classes registered, so
        ;; preload the collection (`-l`) before running the temp module (`-t`).
        (define res
          (parameterize ([current-directory wd])
-           (if (and module-file (file-exists? module-file))
+           (if has-file
                (process* RACKET "-l" "score_dance_editor/main" "-t" (path->string tmp))
                (process* RACKET (path->string tmp)))))
        (close-output-port (list-ref res 1))
