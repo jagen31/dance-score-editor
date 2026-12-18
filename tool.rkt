@@ -8,6 +8,8 @@
 ;;   * "editor -> art": replace a selected editor snip with its emitted art.
 ;; Both are on the menu bar and on the editor's right-click menu.
 ;;
+;; It also opens the scores in text files as editors (see text-files.rkt).
+;;
 ;; Requiring the two snip modules here registers their snip classes when the
 ;; tool loads, so inserted editors both display and persist in saved files.
 
@@ -16,11 +18,14 @@
          racket/unit
          framework
          racket/pretty
+         racket/string
          drracket/tool
-         (only-in "emit.rkt" make-viewer-track score-text->state note-art->tracks track-max-col DEFAULT-COLS)
+         (only-in "emit.rkt" make-viewer-track state->score-text note-art->tracks track-max-col DEFAULT-COLS)
+         (only-in "convert.rkt" read-score score->snip import-insertion)
          (only-in "chuck-audio.rkt" realize-art->notes)
          (only-in "score-snip.rkt" score-snip%)
-         (only-in "dance-snip.rkt" dance-snip%))
+         (only-in "dance-snip.rkt" dance-snip%)
+         (only-in "text-files.rkt" score-text-mixin))
 
 (provide tool@)
 
@@ -51,12 +56,11 @@
     (send the-clipboard set-clipboard-string
           (send s ->art-string) (current-milliseconds))))
 
-;; replace a selected editor snip with its art text
-;; Convert a selected editor snip to its syntax text, matching the snip's
-;; "Reflected" checkbox: reflected -> the editor's own `score_editor:` syntax
-;; (lossless, structural); unreflected -> inlined Art-4 music (lossy).  A dance
-;; snip has no checkbox, so it always emits its pose art.
-(define (editor->syntax txt [given #f])
+;; Replace a selected editor snip with text: a score with its `score ~text:`
+;; block (lossless, and still text when the file is next opened), or with
+;; `plain?` the music it plays, which keeps nothing of the editor's.  A dance
+;; pose is its pose art either way.
+(define (editor->syntax txt [given #f] #:plain? [plain? #f])
   (with-handlers ([(lambda (_) #t)
                    (lambda (e)
                      (message-box "Convert editor → syntax"
@@ -78,15 +82,21 @@
           ;; emitted syntax lines up under its `define_art ...:` (etc.)
           (define lstart (send txt line-start-position (send txt position-line pos)))
           (define indent (make-string (max 0 (- pos lstart)) #\space))
-          (define raw (if (and (is-a? snip score-snip%) (send snip reflected?))
-                          (send snip ->art-lang)
-                          (send snip ->art-string)))
+          (define block? (and (is-a? snip score-snip%) (not plain?)))
+          (define raw
+            (if block?
+                (state->score-text (get-field tracks snip) (get-field cols snip) (get-field pre snip)
+                                   (get-field post snip) (send snip reflected?) #:show-as-text? #t)
+                (send snip ->art-string)))
           (define art0 (regexp-replace #rx"[ \t\r\n]+$" raw ""))
           (define art (regexp-replace* #rx"\n" art0 (string-append "\n" indent)))
           (send txt begin-edit-sequence)
           (send txt set-position pos pos)
           (send txt delete pos (add1 pos))
           (send txt insert art pos)
+          (when block?
+            (define where (import-insertion (send txt get-text 0 pos)))
+            (when (pair? where) (send txt insert (cdr where) (car where))))
           (send txt end-edit-sequence)])])))
 
 ;; the embedding file's path (so realized art can reference the module's
@@ -153,17 +163,14 @@
       [(not (< start end))
        (message-box "Convert art language → editor" "Select the `score_editor:` program first." #f '(ok))]
       [else
+       ;; only the block itself is replaced, not the space selected around it
        (define sel (send txt get-text start end))
-       (define-values (tracks cols pre post reflected) (score-text->state sel))
-       (define snip (new score-snip% [tracks tracks] [cols cols] [pre pre] [post post] [reflected reflected]))
-       ;; keep the block's own indentation: whatever whitespace led the selection
-       ;; goes back in front of the snip, so it sits at the column `score_editor:`
-       ;; sat at
-       (define indent (car (regexp-match #px"^[ \t]*" sel)))
+       (define from (+ start (- (string-length sel) (string-length (string-trim sel #:right? #f)))))
+       (define to (- end (- (string-length sel) (string-length (string-trim sel #:left? #f)))))
+       (define snip (score->snip (read-score (string-trim sel))))
        (send txt begin-edit-sequence)
-       (send txt delete start end)
-       (send txt insert indent start)
-       (send txt insert snip (+ start (string-length indent)))
+       (send txt delete from to)
+       (send txt insert snip from)
        (send txt end-edit-sequence)
        ;; render the viewers' staffs now, so the editor isn't blank until the
        ;; user hits each ⟳ (needs the snip's admin, so after insert)
@@ -181,11 +188,11 @@
          [callback (lambda (i e)
                      (send (get-definitions-text) insert (new dance-snip%)))])
     (new separator-menu-item% [parent menu])
-    ;; one button each way; the editor's "Reflected" checkbox chooses the syntax
-    ;; (checked = `score_editor:`, lossless; unchecked = inlined music, lossy),
-    ;; and `art->editor` auto-detects which one it's reading back
+    ;; `art->editor` tells a score block from plain music by itself
     (new menu-item% [label "Convert editor → syntax"] [parent menu]
          [callback (lambda (i e) (editor->syntax (get-definitions-text)))])
+    (new menu-item% [label "Convert editor → plain music"] [parent menu]
+         [callback (lambda (i e) (editor->syntax (get-definitions-text) #:plain? #t))])
     (new menu-item% [label "Convert selection → editor"] [parent menu]
          [callback (lambda (i e) (art->editor (get-definitions-text)))])
     (new menu-item% [label "Copy selected editor's art code"] [parent menu]
@@ -207,7 +214,9 @@
        (cond
          [snip
           (sep)
-          (item "Convert editor → syntax" (lambda () (editor->syntax editor snip)))]
+          (item "Convert editor → syntax" (lambda () (editor->syntax editor snip)))
+          (when (is-a? snip score-snip%)
+            (item "Convert editor → plain music" (lambda () (editor->syntax editor snip #:plain? #t))))]
          [(< (send editor get-start-position) (send editor get-end-position))
           (sep)
           (item "Convert selection → editor" (lambda () (art->editor editor)))])))))
@@ -218,4 +227,5 @@
     (export drracket:tool-exports^)
     (define (phase1) (void))
     (define (phase2) (void))
+    (drracket:get/extend:extend-definitions-text score-text-mixin)
     (drracket:get/extend:extend-unit-frame frame-mixin)))

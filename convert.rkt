@@ -11,10 +11,11 @@
 ;; existing file is never overwritten, and nothing is written unless reading the
 ;; result back gives the same program and the same scores.
 
-(require racket/class racket/gui/base racket/list racket/string racket/file racket/path racket/cmdline
+(require racket/class racket/gui/base racket/list racket/match racket/string racket/file racket/path racket/cmdline
          framework shrubbery/parse (only-in shrubbery/lex lex-all token-name token-e)
          "emit.rkt" (only-in "score-snip.rkt" score-snip%))
-(provide convert-file wxme-file? read-wxme read-text parts->text write-wxme difference)
+(provide convert-file wxme-file? read-wxme read-text parts->text write-wxme difference
+         text->parts read-score join-strings score-text? import-insertion snip->score score->snip (struct-out score))
 
 (define (fail fmt . args) (raise-user-error 'convert (apply format fmt args)))
 
@@ -43,22 +44,22 @@
      (cond
        [(not s) '()]
        [(is-a? s score-snip%)
-        (cons (score (get-field tracks s) (get-field cols s) (get-field pre s) (get-field post s)
-                     (get-field reflected s))
-              (loop (send s next)))]
+        (cons (snip->score s) (loop (send s next)))]
        [(is-a? s string-snip%) (cons (send s get-text 0 (send s get-count)) (loop (send s next)))]
        [else (fail "~a holds a ~a, which has no text form yet" path
                    (let ([c (send s get-snipclass)]) (if c (send c get-classname) "unknown editor")))]))))
+(define (snip->score s)
+  (score (get-field tracks s) (get-field cols s) (get-field pre s) (get-field post s) (get-field reflected s)))
+(define (score->snip p)
+  (new score-snip% [tracks (map copy-track (score-tracks p))] [cols (score-cols p)]
+       [pre (score-pre p)] [post (score-post p)] [reflected (score-reflected p)]))
 
 (define (write-wxme parts path)
   (define t (new text%))
   (send t set-style-list (editor:get-standard-style-list))
   (for ([p (in-list parts)])
     (send t insert
-          (if (string? p)
-              p
-              (new score-snip% [tracks (map copy-track (score-tracks p))] [cols (score-cols p)]
-                   [pre (score-pre p)] [post (score-post p)] [reflected (score-reflected p)]))
+          (if (string? p) p (score->snip p))
           (send t last-position)))
   (unless (send t save-file path 'standard #f) (fail "could not save ~a" path)))
 
@@ -83,10 +84,31 @@
 (define (blank-lang str)
   (regexp-replace #rx"^#lang[^\n]*" str (lambda (m) (make-string (string-length m) #\space))))
 
+;; could `str` hold a score?
+(define (score-text? str) (regexp-match? HEAD str))
+(define HEAD #px"(?m:(?<![^\\s:])score(?:_editor)?(?:[ \t][^:\n\"]*)?:[ \t]*$)")
+
 ;; the `score:` / `score_editor:` blocks, as (list start end column), in order
 (define (score-blocks str)
+  (define stx (with-handlers ([exn:fail? (lambda (e) #f)]) (parse (blank-lang str))))
+  (if stx
+      (parsed-blocks str stx)
+      ;; the program is unfinished, so go by how the lines look
+      (let loop ([i 0])
+        (define m (regexp-match-positions HEAD str i #f #f (string->bytes/utf-8 (substring str 0 i))))
+        (cond
+          [(not m) '()]
+          [else
+           (define start (caar m))
+           (define line-start (let back ([j start]) (if (or (= j 0) (char=? #\newline (string-ref str (sub1 j)))) j (back (sub1 j)))))
+           (cond
+             [(regexp-match? #rx"//" (substring str line-start start)) (loop (cdar m))]
+             [else
+              (define b (list start (block-end str start (- start line-start)) (- start line-start)))
+              (cons b (loop (max (cadr b) (cdar m))))])]))))
+(define (parsed-blocks str stx)
   (define found '())
-  (let walk ([stx (parse (blank-lang str))])
+  (let walk ([stx stx])
     (define l (syntax->list stx))
     (when l
       (define d (map (lambda (x) (and (identifier? x) (syntax-e x))) l))
@@ -97,20 +119,21 @@
           (for-each walk l))))
   (for/list ([b (in-list (reverse found))])
     (define start (car b)) (define col (caddr b))
-    ;; a trailing comment is not in the syntax, so take every line that is
-    ;; indented under the head, up to the last one with something on it
-    (define end
-      (let loop ([i (line-end str start)] [end (line-end str start)])
-        (cond
-          [(>= i (string-length str)) end]
-          [else
-           (define e (line-end str (add1 i)))
-           (define l (substring str (add1 i) e))
-           (cond [(string=? (string-trim l) "") (loop e end)]
-                 [(> (- (string-length l) (string-length (string-trim l #:right? #f))) col) (loop e e)]
-                 [else end])])))
+    (define end (block-end str start col))
     (when (< end (cadr b)) (fail "can't tell where the score on line ~a ends" (line-number str start)))
     (list start end col)))
+;; a trailing comment is not in the syntax, so take every line that is indented
+;; under the head, up to the last one with something on it
+(define (block-end str start col)
+  (let loop ([i (line-end str start)] [end (line-end str start)])
+    (cond
+      [(>= i (string-length str)) end]
+      [else
+       (define e (line-end str (add1 i)))
+       (define l (substring str (add1 i) e))
+       (cond [(string=? (string-trim l) "") (loop e end)]
+             [(> (- (string-length l) (string-length (string-trim l #:right? #f))) col) (loop e e)]
+             [else end])])))
 (define (line-end str i) (let loop ([i i]) (if (or (>= i (string-length str)) (char=? (string-ref str i) #\newline)) i (loop (add1 i)))))
 (define (line-number str i) (add1 (for/sum ([c (in-string str 0 i)]) (if (char=? c #\newline) 1 0))))
 (define (last-token-end stx)
@@ -119,23 +142,32 @@
     (define here (if (and (syntax-position s) (syntax-span s)) (+ -1 (syntax-position s) (syntax-span s)) 0))
     (for/fold ([m (max m here)]) ([x (in-list (or l '()))]) (loop x m))))
 
-(define (read-text str)
+(define (read-text str) (text->parts str #f))
+;; A `score ~text:` stays text.  `keep-bad?` leaves a score that can't be read
+;; as the text it is.
+(define (text->parts str keep-bad?)
   (join-strings
    (let loop ([i 0] [blocks (score-blocks str)])
      (cond
        [(null? blocks) (list (substring str i))]
        [else
         (define-values (start end col) (apply values (car blocks)))
-        (define src (regexp-replace* (regexp (format "\n {0,~a}" col)) (substring str start end) "\n"))
         (define s
-          (with-handlers ([exn:fail? (lambda (e) (fail "the score on line ~a: ~a" (line-number str start) (exn-message e)))])
-            (define-values (tracks cols pre post reflected) (score-text->state src))
-            (score tracks cols pre post reflected)))
-        ;; the editor has nowhere to keep a comment that isn't in its code
-        (define lost (remove* (comments (parts->text (list s))) (comments src)))
-        (unless (null? lost)
-          (fail "the score on line ~a has a comment the editor can't hold: ~a" (line-number str start) (car lost)))
+          (with-handlers ([exn:fail?
+                           (lambda (e)
+                             (if keep-bad?
+                                 (substring str start end)
+                                 (fail "the score on line ~a: ~a" (line-number str start) (exn-message e))))])
+            (define src (regexp-replace* (regexp (format "\n {0,~a}" col)) (substring str start end) "\n"))
+            (if (regexp-match? #px"^score(_editor)?[^:\n\"]*~text\\b" src) (substring str start end) (read-score src))))
         (list* (substring str i start) s (loop end (cdr blocks)))]))))
+(define (read-score src)
+  (define-values (tracks cols pre post reflected) (score-text->state src))
+  (define s (score tracks cols pre post reflected))
+  ;; the editor has nowhere to keep a comment that isn't in its code
+  (define lost (remove* (comments (parts->text (list s))) (comments src)))
+  (unless (null? lost) (error 'score "it has a comment the editor can't hold: ~a" (car lost)))
+  s)
 (define (comments str)
   (for/list ([t (in-list (lex-all (open-input-string str) (lambda (tok msg) (fail "~a" msg))))]
              #:when (eq? 'comment (token-name t)))
@@ -144,22 +176,25 @@
 ;; --- the import a text file needs ---
 (define IMPORT "score_dance_editor/score open")
 (define (add-import parts)
-  (define first-part (if (and (pair? parts) (string? (car parts))) (car parts) ""))
+  (define head (if (and (pair? parts) (string? (car parts))) (car parts) ""))
+  (match (import-insertion head)
+    [#f parts]
+    [(cons at str) (cons (string-append (substring head 0 at) str (substring head at)) (cdr parts))]
+    ['nowhere (fail "found nowhere to import `~a`" IMPORT)]))
+;; what to add to the text before the first score: (cons position string), or
+;; #f if it already has the import
+(define (import-insertion head)
   (cond
-    [(or (andmap string? parts) (regexp-match? #rx"score_dance_editor/score(_editor)?(.rhm)?\"?[)]? +open" first-part)) parts]
-    [(regexp-match-positions #px"(?m:^import:[ \t]*\n+([ \t]+))" first-part)
-     => (lambda (m)
-          (define at (car (cadr m)))
-          (define indent (substring first-part at (cdr (cadr m))))
-          (cons (string-append (substring first-part 0 at) indent IMPORT "\n" (substring first-part at)) (cdr parts)))]
-    ;; the first import on the `import:` line itself
-    [(regexp-match-positions #px"(?m:^import:[ \t]+)(?=[^ \t\n])" first-part)
-     => (lambda (m)
-          (define start (caar m)) (define at (cdar m))
-          (cons (string-append (substring first-part 0 at) IMPORT "\n" (make-string (- at start) #\space)
-                               (substring first-part at))
-                (cdr parts)))]
-    [else (fail "found no `import:` block to add `~a` to" IMPORT)]))
+    [(regexp-match? #px"score_dance_editor/score(_editor)?(\\.rhm)?[\")]* +open" head) #f]
+    ;; a new first line in the `import:` block
+    [(regexp-match-positions #px"(?m:^import:[ \t]*\n+([ \t]+))" head)
+     => (lambda (m) (cons (car (cadr m)) (string-append (substring head (car (cadr m)) (cdr (cadr m))) IMPORT "\n")))]
+    ;; the first import is on the `import:` line itself
+    [(regexp-match-positions #px"(?m:^import:[ \t]+)(?=[^ \t\n])" head)
+     => (lambda (m) (cons (cdar m) (string-append IMPORT "\n" (make-string (- (cdar m) (caar m)) #\space))))]
+    [(regexp-match-positions #px"^#lang rhombus[^\n]*\n" head)
+     => (lambda (m) (cons (cdar m) (string-append "\nimport:\n  " IMPORT "\n")))]
+    [else 'nowhere]))
 
 ;; --- checking ---
 ;; #f, or the first thing that differs between two programs

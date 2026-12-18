@@ -262,6 +262,7 @@
 ;;
 ;; Options record what the music does not say, and are left out at their
 ;; defaults: ~cols (timeline width), ~octave, ~rows and ~top (the staff), ~muted.
+;; `score ~text:` is a score to show as text, not as an editor; it plays the same.
 ;; Code that can't stand as a block (it doesn't parse, or is only a comment) is
 ;; kept as `unparsed "..."`.  A viewer's drawn notes are not saved; they are
 ;; realized again from its code.
@@ -329,7 +330,7 @@
   ;; an empty track keeps its header; `.` is the empty placeholder art
   (embedding-text (track-head t) (if (string=? (string-trim body) "") "." body)))
 
-(define (state->score-text tracks cols pre post reflected)
+(define (state->score-text tracks cols pre post reflected #:show-as-text? [text? #f])
   (define (verbatim name text)
     (if (string=? (string-trim text) "")
         '()
@@ -338,7 +339,7 @@
                         (for/list ([t (in-list tracks)]) (track->text t reflected))
                         (verbatim "post" post)))
   (define body (if (null? parts) "." (string-join parts "\n")))
-  (define opts (option "cols" cols (default-cols tracks)))
+  (define opts (string-append (if text? " ~text" "") (option "cols" cols (default-cols tracks))))
   (string-append
    (if reflected
        (embedding-text (string-append "score_editor" opts) (embedding-text "ix__" body))
@@ -427,7 +428,7 @@
         (define name (option-name (car ps)))
         (unless (memq name allowed) (error 'score "unknown option ~~~a" (or name (car ps))))
         (match (cdr ps)
-          [rest #:when (eq? name 'muted) (loop rest (hash-set h name #t))]
+          [rest #:when (memq name '(muted text)) (loop rest (hash-set h name #t))]
           [(list (? exact-integer? n) rest ...) (loop rest (hash-set h name n))]
           [(list '(op -) (? exact-integer? n) rest ...) (loop rest (hash-set h name (- n)))]
           [_ (error 'score "option ~~~a needs a whole number" name)])]))))
@@ -496,7 +497,7 @@
   (unless (and (memq name '(score score_editor)) (group-block-stx g))
     (error 'score "not a `score:` or `score_editor:` block"))
   (define reflected (eq? name 'score_editor))
-  (define-values (extra opts) (head-options (cdr (group-head g)) '(cols)))
+  (define-values (extra opts) (head-options (cdr (group-head g)) '(cols text)))
   (unless (string=? extra "") (error 'score "unexpected `~a` after `~a`" extra name))
   (define children (block-groups-stx (group-block-stx g)))
   (define parts

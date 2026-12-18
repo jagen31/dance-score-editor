@@ -61,7 +61,19 @@ define_art verse:
       chorus
 ```
 
-It plays exactly as the editor does. To convert a file either way:
+It plays exactly as the editor does. In DrRacket, opening a text file shows each
+`score:` block as an editor, and saving writes the editors back as text. New
+programs are saved this way too, with the import added. A WXME file stays WXME
+until you convert it, or use **File ▸ Save Other ▸ Save Definitions As Text…**
+
+To keep a score as text, use **Insert Art ▸ Convert editor → syntax**, or write
+`score ~text:` yourself. It plays the same, and opens as text every time. Select
+it and use **Convert selection → editor** to get the editor back.
+
+If a score can't be shown as an editor, it is left as text. If one can't be
+saved as text, DrRacket asks before saving as WXME instead.
+
+To convert a file either way:
 
 ```sh
 racket -l score_dance_editor/convert song.rhm

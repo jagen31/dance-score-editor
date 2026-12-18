@@ -21,7 +21,7 @@ define_art motif:
 check:
   realize show:
     at [interval 4 8]:
-      score ~cols 40:
+      score ~text ~cols 40:
         pre:
           tempo 100
         notes melody ~octave 1 ~rows 25 ~top -3:

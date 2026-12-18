@@ -96,7 +96,7 @@
 ;; must EXPORT what you reference, must be SAVED, and importing it re-runs its body.
 
 ;; The indented lines under a saved composition's own `import:` block (verbatim),
-;; decoded through the wxme reader (the header text precedes the first snip), or
+;; from a text or a WXME file (there, the text before the first snip), or
 ;; '() if the file declares none / can't be read.  The realize driver inherits
 ;; these, so it sees exactly the vocabulary the composition uses -- any custom art
 ;; object included -- without this file enumerating a fixed set.
@@ -105,7 +105,7 @@
     (define header
       (call-with-input-file module-file
         (lambda (in)
-          (define p (wxme-port->port in))
+          (define p (if (is-wxme-stream? in) (wxme-port->port in) in))
           (let loop ([acc '()])
             (define c (read-char-or-special p))
             (if (char? c) (loop (cons c acc)) (list->string (reverse acc)))))))
@@ -125,7 +125,10 @@
       ;; a saved composition declares its own vocabulary -- inherit it, and add
       ;; only the realizer module (playback's concern, not the composition's).
       [(pair? comp-imports)
-       (cons "  lib(\"programmart/audio.rhm\") open" comp-imports)]
+       (list* "  lib(\"programmart/audio.rhm\") open"
+              "  lib(\"score_dance_editor/score_editor.rhm\") open:"
+              "    only: editor_to_music"
+              comp-imports)]
       ;; ad-hoc art with no saved file: the built-in editor vocabulary.
       [else
        (list "  lib(\"tonart4/main.rhm\") open"
