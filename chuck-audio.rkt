@@ -117,6 +117,9 @@
         [(string=? (string-trim (car ls)) "") (loop (cdr ls) #t acc)]
         [else (reverse acc)]))))
 
+;; printed just before the result, since the program may print things of its own
+(define RESULT "--- score-dance-editor result ---")
+
 (define (run-realize art-string realizer [module-file #f])
   (define has-file (and module-file (file-exists? module-file)))
   (define comp-imports (if has-file (composition-import-lines module-file) '()))
@@ -141,7 +144,7 @@
             (list (string-append "def result = realize " realizer ":"))
             (for/list ([l (in-list (string-split art-string "\n"))]) (string-append "  " l))
             (list "  editor_to_music")
-            (list "println(result)")))
+            (list (format "println(~s)" RESULT) "println(result)")))
   (define (numbered)
     (string-join (for/list ([l (in-list file-lines)] [i (in-naturals 1)]) (format "~a| ~a" i l)) "\n"))
   (cond
@@ -180,7 +183,9 @@
        (define code ((list-ref res 4) 'exit-code))
        (with-handlers ([(lambda (_) #t) void]) (delete-file tmp))
        (cond
-         [(eqv? code 0) (values (regexp-replace #rx"\n+$" out "") #f)]
+         [(eqv? code 0)
+          (define result (cadr (regexp-match (string-append "^.*" (regexp-quote RESULT) "\n(.*)$") out)))
+          (values (regexp-replace #rx"\n+$" result "") #f)]
          [else
           (define clean (regexp-replace* (regexp (regexp-quote (path->string tmp)))
                                          (if (string=? (string-trim errtext) "") out errtext) "art"))
