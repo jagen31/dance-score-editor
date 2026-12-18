@@ -74,7 +74,7 @@ meta:
     // drop the `index` ix__ tagged each track with -- it ordered the tracks,
     // it is not a musical coordinate, and it must not pollute the notes
     def base = remove_from_ctxt(merge_coordinates(outer, get_ctxt(e), current_ctxt()), #'index)
-    def items = embed_items(e)
+    def items = inner_of(e)
     cond
     | items.length() == 0: []
     | vs.length() > 0:
@@ -109,7 +109,7 @@ define_mapping_rewriter interpret_quoted_art over quoted_art:
 // (editor -> a picture of itself).  Mirrors `rewrite_in_music`'s own shape.
 define_mapping_rewriter editor_to_music over score_editor:
   fun (stx, ed):
-    def [it, ...] = rewrite_in(embed_items(ed), ['unwrap_tracks', 'interpret_quoted_art'])
+    def [it, ...] = rewrite_in(inner_of(ed), ['unwrap_tracks', 'interpret_quoted_art'])
     [set_ctxt('music: $it ; ...', get_ctxt(ed))]
 
 // the old name, kept so existing programs keep working
@@ -136,7 +136,7 @@ meta:
     // realize ONLY the viewers (for their staves).  Realizing `code` tracks too
     // would run organ maps / registrations / manuals with no MIDI pipeline
     // around them, which breaks -- and we don't need their notes for the picture.
-    def realized = rewrite_in(embed_items(ed).filter(~keep: is_viewer), ['unwrap_tracks', 'interpret_quoted_art'])
+    def realized = rewrite_in(inner_of(ed).filter(~keep: is_viewer), ['unwrap_tracks', 'interpret_quoted_art'])
     def notes:
       for values(acc = "") (n in context_ref_all_nested(realized, #'note)):
         if acc == "" | note_record(n) | acc +& " " +& note_record(n)
