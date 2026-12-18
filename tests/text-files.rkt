@@ -80,6 +80,17 @@
   (convert-file (file "kept-w.rhm") (file "kept-t.rhm"))
   (check-equal? (file->string (file "kept-t.rhm")) kept))
 
+(test-case "an editor's flattened text is its block"
+  (define s (car (scores (open (put "a.rhm" program)))))
+  (check-regexp-match #rx"^score:\n  notes melody:\n" (send (send s copy) get-text 0 1 #t))
+  (check-equal? (send s get-text 0 1) ".")
+  ;; lined up under where it sits, in any editor
+  (define t (new text%))
+  (for ([x (in-list (list "a\n  b " (send s copy) " c " (send s copy) "\nd"))]) (send t insert x (send t last-position)))
+  (check-equal? (send t get-flattened-text)
+                (parts->text (list "a\n  b " (snip->score s) " c " (snip->score s) "\nd")))
+  (check-equal? (send t get-text) "a\n  b . c .\nd"))
+
 (test-case "unfinished code"
   (define half (string-append program "\ndefine_art three:\n  (note c\n"))
   (define t (open (put "half.rhm" half)))

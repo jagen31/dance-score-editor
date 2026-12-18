@@ -21,7 +21,7 @@
   (mixin ((class->interface text%)) ()
     (super-new)
     (inherit find-first-snip get-snip-position get-file-format get-filename is-locked? last-position
-             insert delete begin-edit-sequence end-edit-sequence set-modified)
+             get-text get-flattened-text insert delete begin-edit-sequence end-edit-sequence set-modified)
 
     (define/private (snips)
       (let loop ([s (find-first-snip)])
@@ -46,7 +46,7 @@
       loaded?)
 
     (define/private (show-scores!)
-      (define str (get-text 0 'eof #t))
+      (define str (get-flattened-text))
       (define ps
         (if (score-text? str)
             (with-handlers ([exn:fail? (lambda (e) '())]) (text->parts str #t))
@@ -62,14 +62,8 @@
         (for ([p (in-list shown)] #:unless (string? p)) (send p refresh-all-viewers!))))
 
     ;; --- saving ---
-    ;; A text save asks for the whole text once, flattened; while one is under way
-    ;; that includes the scores.  The editors on screen are never touched.
-    (define writing? #f)
-    (define/override (get-text [start 0] [end 'eof] [flattened? #f] [force-cr? #f])
-      (define ps (and writing? flattened? (eqv? start 0) (eq? end 'eof) (parts)))
-      (if ps
-          (parts->text ps)
-          (super get-text start end flattened? force-cr?)))
+    ;; A text file gets the flattened text, where an editor is its `score:` block
+    ;; (see score-snip.rkt).  The editors on screen are never touched.
 
     ;; a program with no file yet is saved as text too
     (define/private (text-save? format)
@@ -87,11 +81,7 @@
          (unless (eq? format 'copy) (add-import!))
          (define problem (text-problem))
          (cond
-           [(not problem)
-            (dynamic-wind
-             (lambda () (set! writing? #t))
-             (lambda () (super save-file file (if (eq? format 'copy) 'copy 'text) show-errors?))
-             (lambda () (set! writing? #f)))]
+           [(not problem) (super save-file file (if (eq? format 'copy) 'copy 'text) show-errors?)]
            ;; never a lossy file: keep the editors, in WXME
            [else (and ((ask-for-wxme) problem) (super save-file file 'standard show-errors?))])]
         [else (super save-file file format show-errors?)]))
@@ -99,10 +89,9 @@
     ;; #f if the text reads back as this very program, or what goes wrong
     (define/private (text-problem)
       (with-handlers ([exn:fail? exn-message])
-        (define ps (join-strings (parts)))
-        (difference ps (text->parts (parts->text ps) #t))))
+        (difference (join-strings (parts)) (text->parts (get-flattened-text) #t))))
 
     (define/private (add-import!)
       (define first-score (for/first ([s (in-list (snips))] #:when (is-a? s score-snip%)) s))
-      (define where (import-insertion (super get-text 0 (get-snip-position first-score))))
+      (define where (import-insertion (get-text 0 (get-snip-position first-score))))
       (when (pair? where) (insert (cdr where) (car where))))))

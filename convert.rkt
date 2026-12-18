@@ -70,10 +70,7 @@
     (define s
       (if (string? p)
           p
-          (string-replace
-           (string-trim (state->score-text (score-tracks p) (score-cols p) (score-pre p) (score-post p) (score-reflected p))
-                        "\n" #:left? #f)
-           "\n" (string-append "\n" (make-string (string-length line) #\space)))))
+          (state->score-block (score-tracks p) (score-cols p) (score-pre p) (score-post p) (score-reflected p) line)))
     (write-string s out)
     (last (string-split (string-append line s) "\n" #:trim? #f)))
   (get-output-string out))

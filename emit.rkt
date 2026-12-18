@@ -20,7 +20,7 @@
          track-emit join-art track-max-col tracks->art-string window-tracks
          dance-pose->art make-viewer-track
          tracks->art-lang art-lang->tracks note-art->tracks
-         state->score-text score-text->state normalize-code
+         state->score-text state->score-block score-text->state normalize-code
          read-score-data read-dance-data)
 
 ;; --- facing enum (the index is the persisted format) ---------------------
@@ -345,6 +345,10 @@
        (embedding-text (string-append "score_editor" opts) (embedding-text "ix__" body))
        (embedding-text (string-append "score" opts) body))
    "\n"))
+;; the block as it goes into a program whose line already reads `before`
+(define (state->score-block tracks cols pre post reflected before)
+  (string-replace (string-trim (state->score-text tracks cols pre post reflected) "\n" #:left? #f)
+                  "\n" (string-append "\n" (make-string (string-length before) #\space))))
 (define (tracks->art-lang tracks cols pre post) (state->score-text tracks cols pre post #t))
 
 (define (default-rows type data) (if (eq? type 'notes) (rows-for-notes data) DEFAULT-ROWS))
