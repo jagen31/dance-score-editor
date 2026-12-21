@@ -19,7 +19,9 @@
   (let loop ([s (send p find-first-snip)]) (if (is-a? s score-snip%) s (loop (send s next)))))
 (define (codes s) (for/list ([n (in-range 3)]) (send (send s code-editor n) get-text)))
 
-(define old (open v10))
+;; opening realizes its viewer, which writes a module beside the file
+(define dir (make-temporary-directory))
+(define old (open (let ([f (build-path dir "score.rhm")]) (copy-file v10 f) f)))
 
 (test-case "a score saved before scores were saved as text"
   (define text (send old get-flattened-text))
@@ -30,12 +32,11 @@
   (check-equal? (codes (score-of old)) '("\nmotif_1  \n  quantize 0.25" "x // ×" "theme_1")))
 
 (test-case "saved and opened again, nothing changes"
-  (define f (make-temporary-file "score~a.rhm"))
+  (define f (build-path dir "again.rhm"))
   (send old save-file f 'standard)
   (define again (open f))
   (check-equal? (send again get-flattened-text) (send old get-flattened-text))
-  (check-equal? (codes (score-of again)) (codes (score-of old)))
-  (delete-file f))
+  (check-equal? (codes (score-of again)) (codes (score-of old))))
 
 (test-case "what DrRacket's background check reads"
   (define t (make-track 'code))
