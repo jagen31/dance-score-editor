@@ -97,7 +97,7 @@
     (define/override (write f)
       (send f put l) (send f put r) (send f put (facing->index facing)))
 
-    ;; danceart (Art 4): the pose is `arm_diagram L R` under a `facing` coord
+    ;; tanzart (Art 4): the pose is `arm_diagram L R` under a `facing` coord
     (define/public (->art-string) (dance-pose->art l r facing))
 
     ;; read AS code when the file is run.  A `read-special` result becomes ONE
@@ -106,7 +106,7 @@
     ;; We give the parsed forms NO lexical context (`datum->syntax #f`): when the
     ;; enclosing `#lang rhombus` module is expanded it stamps its OWN scopes onto
     ;; them, so `at` / `facing` / `arm_diagram` bind to whatever that module
-    ;; imported (danceart).  A borrowed context would shadow that and the facade
+    ;; imported (tanzart).  A borrowed context would shadow that and the facade
     ;; interpreter would reject the forms as "unknown art form".
     (define/public (read-special src line col pos)
       (datum->syntax

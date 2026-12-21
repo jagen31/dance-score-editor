@@ -153,7 +153,7 @@
      (with-handlers ([(lambda (_) #t)
                       (lambda (e) (values #f (if (exn? e) (exn-message e) (format "~a" e))))])
        ;; Run the child in a WRITABLE directory.  Realizers with file side effects
-       ;; (danceart renders poses into a relative `dance-figures/`, the strudel
+       ;; (tanzart renders poses into a relative `dance-figures/`, the strudel
        ;; realizer into `strudel-figures/`) resolve those against the child's cwd;
        ;; DrRacket launched from Finder has cwd `/`, so a relative dir becomes
        ;; `/dance-figures` and make-directory fails read-only.  Use the saved

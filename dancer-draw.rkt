@@ -1,11 +1,11 @@
 #lang racket/base
 
-;; Shared dancer figure: danceart's look (yellow/purple body, thick round green
+;; Shared dancer figure: tanzart's look (yellow/purple body, thick round green
 ;; LEFT / blue RIGHT arms) drawn to fill an arbitrary box, plus the clock-position
 ;; math and facing helpers.  Used by both the standalone dance snip and the dance
 ;; lane in the score snip.
 ;;
-;; Sides follow the dancer's anatomy, matching danceart's make-dancer:
+;; Sides follow the dancer's anatomy, matching tanzart's make-dancer:
 ;;  - facing towards: the dancer's LEFT arm (green) is on the viewer's RIGHT
 ;;  - facing away:    mirrored -- green on the left, blue on the right
 ;;  - profile (left/right): both arms come from the centre, one drawn BEHIND the
@@ -70,7 +70,7 @@
 ;; `towards` puts the dancer's left arm (green) on the viewer's RIGHT and the
 ;; right arm (blue) on the left.  `away` is the MIRROR of that -- green on the
 ;; viewer's left, blue on the right -- because turning your back swaps which of
-;; your hands the viewer sees on which side.  (danceart's make-dancer mirrors
+;; your hands the viewer sees on which side.  (tanzart's make-dancer mirrors
 ;; away the same way; grouping away with towards drew it backwards relative to
 ;; the engraved score and the strudel strip.)  A profile centres both arms.
 (define (arm-shoulder-xs facing cx sdx)
