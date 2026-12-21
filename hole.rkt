@@ -107,6 +107,24 @@
                      [else #f]))
         (super on-char e)))
 
+;; the program's right-click menu, which knows what is under the mouse here
+    ;; (Check Syntax's arrows and links, Search in Help Desk, ...)
+    (define/override (on-event e)
+      (define top (program-editor))
+      (define keys (and top (send top get-keymap)))
+      (if (and keys (memq (send e get-event-type) '(right-down right-up)))
+          (send keys handle-mouse-event top e)
+          (super on-event e)))
+    (define (program-editor)
+      (let loop ([ed this])
+        (define a (send ed get-admin))
+        (cond
+          [(is-a? a editor-snip-editor-admin<%>)
+           (define sa (send (send a get-snip) get-admin))
+           (and sa (loop (send sa get-editor)))]
+          [(eq? ed this) #f]
+          [else ed])))
+
     (let ([keys (new keymap:aug-keymap%)])
       (define (add! name proc . on)
         (send keys add-function name proc)

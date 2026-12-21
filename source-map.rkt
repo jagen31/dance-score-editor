@@ -26,7 +26,7 @@
   (define art (emit tracks))
   (define stx
     (with-handlers ([exn:fail:read? (lambda (e) (blame-hole tracks place) (raise e))])
-      (parse-all (open-input-string art))))
+      (parse-all (let ([in (open-input-string art)]) (port-count-lines! in) in))))
   (define segments (with-handlers ([exn:fail? (lambda (e) '())]) (find-segments art emit tracks)))
   ;; the hole offset for a position in the art: (cons index offset) or #f
   (define (from-hole pos)

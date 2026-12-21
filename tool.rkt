@@ -220,7 +220,8 @@
             (item "Convert editor → plain music" (lambda () (editor->syntax editor snip #:plain? #t))))]
          [(< (send editor get-start-position) (send editor get-end-position))
           (sep)
-          (item "Convert selection → editor" (lambda () (art->editor editor)))])))))
+          (item "Convert selection → editor" (lambda () (art->editor editor)))]))
+     (void))))
 
 (define tool@
   (unit

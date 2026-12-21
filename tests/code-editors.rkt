@@ -3,7 +3,8 @@
 ;; Typing code inside a score, as in DrRacket's window.
 
 (require rackunit rackunit/log racket/class racket/gui/base racket/string racket/file framework
-         "../text-files.rkt" "../emit.rkt" "../convert.rkt" (only-in "../score-snip.rkt" score-snip%))
+         "../text-files.rkt" "../emit.rkt" "../convert.rkt" (only-in "../score-snip.rkt" score-snip%)
+         (only-in "../tool.rkt"))   ; its right-click menu
 
 ;; keep whatever this changes out of the real preferences
 (preferences:low-level-put-preferences (lambda (names vals) (void)))
@@ -152,6 +153,14 @@
     (check-not-false (member (list* (car want) (send (cadr want) get-port-name) (cddr want)) found) (format "~a" (car want))))
   (check-eq? (text:lookup-port-name (send t get-port-name)) t))
 
+(test-case "places count characters, not the bytes they take"
+  (define-values (p s) (show (code-track '(0 4 "a // ×\nb"))))
+  (define found (let loop ([v (let ([in (open-input-text-editor p 2)]) (read-char-or-special in))])
+                  (cond [(identifier? v) (list (list (syntax-e v) (syntax-position v)))]
+                        [(syntax? v) (loop (syntax-e v))]
+                        [(pair? v) (append (loop (car v)) (loop (cdr v)))] [else '()])))
+  (check-not-false (member (list 'b 8) found) (format "~s" found)))
+
 (test-case "a copy nobody sees reads as the score it came from; a pasted one is its own"
   (define-values (p s) (show (code-track '(0 4 "one("))))
   (define hidden (new text%))
@@ -200,5 +209,19 @@
   (draw!)
   (check-equal? (bg) (want))
   (color-prefs:set-current-color-scheme before))
+
+(test-case "a right click in the code is the program's, as DrRacket's menu needs"
+  (define-values (p s) (show (code-track '(0 4 "one two"))))
+  (define t (send s code-editor 0))
+  (define got #f)
+  (define keys (new keymap%))
+  (send keys add-function "menu" (lambda (ed e) (when (send e button-up?) (set! got (call-with-values (lambda () (send ed get-pos/text e)) (lambda (pos txt) (list ed pos txt)))))))
+  (send keys map-function "rightbuttonseq" "menu")
+  (send p set-keymap keys)
+  (click p t #:right? #t #:dx 40)
+  (check-eq? (car got) p)
+  (check-pred void? ((keymap:add-to-right-button-menu) (new popup-menu%) p (new mouse-event% [event-type 'right-up])))
+  (check-eq? (caddr got) t)
+  (check-true (< 0 (cadr got) 7)))
 
 (exit (if (zero? (car (test-log #:display? #t #:exit? #f))) 0 1))
