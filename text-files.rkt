@@ -56,8 +56,11 @@
     ;; not `after-load-file`, which another extension can keep from getting here
     (define/override (load-file [file #f] [format 'guess] [show-errors? #t])
       (define loaded? (super load-file file format show-errors?))
-      (when (and loaded? (eq? 'text (get-file-format)) (not (is-locked?)))
-        (show-scores!))
+      (when loaded?
+        (if (and (eq? 'text (get-file-format)) (not (is-locked?)))
+            (show-scores!)
+            ;; a viewer's drawn notes aren't saved; it's realized from its code
+            (for ([s (in-list (snips))] #:when (is-a? s score-snip%)) (send s refresh-all-viewers!))))
       loaded?)
 
     (define/private (show-scores!)

@@ -21,7 +21,7 @@
          dance-pose->art make-viewer-track
          tracks->art-lang art-lang->tracks note-art->tracks
          state->score-text state->score-block score-text->state normalize-code
-         read-score-data read-dance-data)
+         read-score-data write-score-data read-dance-data)
 
 ;; --- facing enum (the index is the persisted format) ---------------------
 (define FACINGS (vector 'towards 'right 'away 'left))
@@ -702,14 +702,49 @@
   (when (> (hash-count code-items) 0) (set! ts (append ts (list (track 'code "" code-items 0 DEFAULT-ROWS)))))
   (values ts pre post))
 
-;; Read a whole score snip's data.  Returns (values tracks cols pre post),
-;; `cols` already grown to hold the content.  Mirrors score-snip-class%'s `read`.
+;; A score is saved as its text, then the code it holds exactly as typed, which
+;; the text tidies (blank lines, indentation) but Check Syntax and errors point
+;; into.  Versions before 11 had a layout of their own for each kind of track.
+(define SCORE-DATA-VERSION 11)
+(define (write-score-data put-int put-str tracks cols pre post reflected)
+  (put-int -1) (put-int SCORE-DATA-VERSION)
+  (put-str (state->score-text tracks cols pre post reflected))
+  (define codes (exact-codes tracks pre post))
+  (put-int (length codes))
+  (for-each put-str codes))
+
+;; pre, post, then each code in the order of its editor
+(define (code-places tracks)
+  (append*
+   (for/list ([t (in-list tracks)])
+     (define d (track-data t))
+     (case (track-type t)
+       [(code) (for/list ([col (in-list (sort (hash-keys d) <))])
+                 (define v (hash-ref d col))
+                 (cons (lambda () (vector-ref v 1)) (lambda (s) (vector-set! v 1 s))))]
+       [(viewer) (list (cons (lambda () (hash-ref d 'code "")) (lambda (s) (hash-set! d 'code s))))]
+       [else '()]))))
+(define (exact-codes tracks pre post)
+  (list* pre post (map (lambda (p) ((car p))) (code-places tracks))))
+
+;; Read a whole score snip's data.  Returns (values tracks cols pre post reflected),
+;; `cols` already grown to hold the content.
 (define (read-score-data read-int read-str)
   (define first (read-int))
   (define ver (and (negative? first) (read-int)))
   (define reflected (box #f))
   (define-values (tracks cols pre post)
     (cond
+      [(and ver (>= ver 11))
+       (define-values (ts cols pre post refl) (score-text->state (read-str)))
+       (set-box! reflected refl)
+       (define codes (for/list ([_ (in-range (read-int))]) (read-str)))
+       (define places (code-places ts))
+       (cond
+         [(= (length codes) (+ 2 (length places)))
+          (for ([p (in-list places)] [c (in-list (cddr codes))]) ((cdr p) c))
+          (values ts cols (car codes) (cadr codes))]
+         [else (values ts cols pre post)])]
       [(and ver (>= ver 7))
        (define pre (read-str)) (define post (read-str)) (define cols (read-int))
        (when (and ver (>= ver 9)) (set-box! reflected (> (read-int) 0)))
