@@ -20,7 +20,7 @@
 
 ;; emit : (listof track) -> string
 ;; place : hole-index offset -> (values source line column position), for the
-;;   character at `offset` of a hole, or four #f if it has none
+;;   character at `offset` of a hole; position #f if it has none
 ;; -> syntax; everything not from a hole has no place, as it isn't in any text
 (define (read-art emit tracks place)
   (define art (emit tracks))
@@ -40,7 +40,7 @@
     (cond
       [(and b (= (car a) (car b)) (<= (cdr a) (cdr b)))
        (define-values (src line col pos) (place (car a) (cdr a)))
-       (and src (vector src line col pos (- (cdr b) (cdr a))))]
+       (and pos (vector src line col pos (- (cdr b) (cdr a))))]
       [else #f]))
   (let loop ([s stx])
     (cond
@@ -61,7 +61,7 @@
                        (define locs
                          (for/list ([l (in-list (exn:fail:read-srclocs e))] #:when (srcloc-position l))
                            (define-values (src line col pos) (place i (sub1 (srcloc-position l))))
-                           (if src (srcloc src line col pos (or (srcloc-span l) 1)) l)))
+                           (if pos (srcloc src line col pos (or (srcloc-span l) 1)) l)))
                        (raise (exn:fail:read (regexp-replace #rx"^[^ ]*: " (exn-message e) "")
                                              (exn-continuation-marks e) locs)))])
       (parse-all in))))

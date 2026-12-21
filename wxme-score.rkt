@@ -13,6 +13,7 @@
          "art-common.rkt"
          "emit.rkt"
          "source-map.rkt"
+         (only-in shrubbery/lex current-lexer-source)
          "wxme-stream.rkt")
 
 (provide reader)
@@ -23,7 +24,10 @@
     (define/public (read-special src line col pos)
       (read-art emit tracks
                 (lambda (n offset)
-                  (values src line col (and pos (add1 (encode-position (sub1 pos) n offset)))))))
+                  ;; the shrubbery reader asks for a snip without saying whose it
+                  ;; is, but it says what it is reading
+                  (values (or src (current-lexer-source)) line col
+                          (and pos (add1 (encode-position (sub1 pos) n offset)))))))
     (super-new)))
 
 (define score-reader%

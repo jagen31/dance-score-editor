@@ -50,11 +50,18 @@
           (define there (relocate args))
           (when there (super name . there)))
         ...))
-    (relocating syncheck:add-arrow/name-dup/pxpy syncheck:add-tail-arrow syncheck:add-mouse-over-status
+    (relocating syncheck:add-arrow/name-dup/pxpy syncheck:add-tail-arrow
                 syncheck:add-text-type syncheck:add-background-color
                 syncheck:add-jump-to-definition/phase-level+space syncheck:add-require-open-menu
                 syncheck:add-docs-menu syncheck:add-definition-target/phase-level+space
                 syncheck:unused-binder syncheck:add-prefixed-require-reference syncheck:add-unused-require)
+    ;; DrRacket 8.18 hangs placing a tooltip for an editor inside another one
+    ;; (`tooltip-info->ltrb` steps from such an editor to itself, not outward),
+    ;; so text in a score gets none
+    (define/override (syncheck:add-mouse-over-status text start end str)
+      (define there (relocate (list text start end str)))
+      (when (and there (eq? (car there) this))
+        (super syncheck:add-mouse-over-status . there)))
     (define/override (syncheck:add-id-set places name-dup?)
       (define there (map relocate places))
       (super syncheck:add-id-set (filter values there) name-dup?))
