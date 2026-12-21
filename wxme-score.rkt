@@ -10,21 +10,20 @@
 
 (require racket/class
          wxme
-         shrubbery/parse
          "art-common.rkt"
          "emit.rkt"
+         "source-map.rkt"
          "wxme-stream.rkt")
 
 (provide reader)
 
 (define score-readable%
   (class* object% (readable<%>)
-    (init-field art)
+    (init-field emit tracks)
     (define/public (read-special src line col pos)
-      (datum->syntax
-       #f
-       (syntax->datum
-        (parse-all (open-input-string art) #:source src))))
+      (read-art emit tracks
+                (lambda (n offset)
+                  (values src line col (and pos (add1 (encode-position (sub1 pos) n offset)))))))
     (super-new)))
 
 (define score-reader%
@@ -34,12 +33,13 @@
       (define (ri) (send stream read-integer "score-snip"))
       (define (rs) (wxme-read-string stream "score-snip"))
       (define-values (tracks cols pre post reflected) (read-score-data ri rs))
-      (define art (if reflected
-                      (tracks->art-lang tracks cols pre post)
-                      (art->block (tracks->art-string tracks pre post))))
+      (define (emit tracks)
+        (if reflected
+            (tracks->art-lang tracks cols pre post)
+            (art->block (tracks->art-string tracks pre post))))
       (if text-only?
-          (string->bytes/utf-8 art)
-          (new score-readable% [art art])))
+          (string->bytes/utf-8 (emit tracks))
+          (new score-readable% [emit emit] [tracks tracks])))
     (super-new)))
 
 (define reader (new score-reader%))

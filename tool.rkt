@@ -25,7 +25,8 @@
          (only-in "chuck-audio.rkt" realize-art->notes)
          (only-in "score-snip.rkt" score-snip%)
          (only-in "dance-snip.rkt" dance-snip%)
-         (only-in "text-files.rkt" score-text-mixin))
+         (only-in "text-files.rkt" score-text-mixin)
+         (only-in "check-syntax.rkt" score-check-mixin))
 
 (provide tool@)
 
@@ -226,6 +227,7 @@
     (import drracket:tool^)
     (export drracket:tool-exports^)
     (define (phase1) (void))
-    (define (phase2) (void))
+    ;; over Check Syntax's own extension, which is in place by now
+    (define (phase2) (drracket:get/extend:extend-definitions-text score-check-mixin))
     (drracket:get/extend:extend-definitions-text score-text-mixin)
     (drracket:get/extend:extend-unit-frame frame-mixin)))

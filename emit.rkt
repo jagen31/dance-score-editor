@@ -171,7 +171,7 @@
   (apply string-append
          (for/list ([col (in-list (sort (hash-keys data) <))])
            (define v (hash-ref data col))
-           (define code (string-trim (vector-ref v 1)))
+           (define code (normalize-code (vector-ref v 1)))
            (if (string=? code "") ""
                (string-append (format "at [interval ~a ~a]:\n" (q-str col) (q-str (+ col (vector-ref v 0))))
                               (indent-lines code))))))

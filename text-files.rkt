@@ -21,11 +21,26 @@
   (mixin ((class->interface text%)) ()
     (super-new)
     (inherit find-first-snip get-snip-position get-file-format get-filename is-locked? last-position
+             get-start-position get-end-position find-snip get-focus-snip
              get-text get-flattened-text insert delete begin-edit-sequence end-edit-sequence set-modified)
 
     (define/private (snips)
       (let loop ([s (find-first-snip)])
         (if s (cons s (loop (send s next))) '())))
+
+    ;; an arrow key moves into a score's code as it would into more of the program
+    (define/override (on-char e)
+      (define pos (get-start-position))
+      (define (score where) (let ([s (find-snip pos where)]) (and s (is-a? s score-snip%) s)))
+      (define score+side
+        (and (not (get-focus-snip)) (= pos (get-end-position))
+             (not (or (send e get-shift-down) (send e get-meta-down) (send e get-control-down) (send e get-alt-down)))
+             (case (send e get-key-code)
+               [(right) (cons (score 'after-or-none) 'start)]
+               [(left) (cons (score 'before-or-none) 'end)]
+               [else #f])))
+      (unless (and score+side (car score+side) (send (car score+side) enter-code! (cdr score+side)))
+        (super on-char e)))
 
     ;; the program as strings and scores, or #f if it isn't just those or has no
     ;; score
