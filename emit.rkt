@@ -412,7 +412,12 @@
     [(not blk) ""]
     [else
      (define lines (string-split (shrubbery-syntax->string blk) "\n" #:trim? #f))
-     (define body (if (and (pair? lines) (string=? (string-trim (car lines)) ":")) (cdr lines) lines))
+     ;; `:` on its own line, or `: code` on one line
+     (define body
+       (match lines
+         [(cons (regexp #rx"^ *:(.*)$" (list _ rest)) more)
+          (if (string=? (string-trim rest) "") more (cons (string-trim rest) more))]
+         [_ lines]))
      (define nonblank (filter (lambda (l) (not (string=? (string-trim l) ""))) body))
      (define ind (if (null? nonblank) 0 (apply min (map leading-spaces nonblank))))
      (string-trim
