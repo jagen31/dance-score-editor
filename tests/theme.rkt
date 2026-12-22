@@ -4,7 +4,8 @@
 
 (require rackunit racket/class racket/gui/base framework
          (only-in "../text-files.rkt" score-text-mixin)
-         (only-in "../score-snip.rkt" score-snip%))
+         (only-in "../score-snip.rkt" score-snip%)
+         "../theme.rkt")
 
 (preferences:low-level-put-preferences (lambda (names vals) (void)))
 
@@ -35,3 +36,11 @@
 (test-case "a score drawn on its own, for a document, is light"
   (color-prefs:set-current-color-scheme 'white-on-black)
   (check-equal? (background-of (new score-snip%)) '(255 255 255)))
+
+(test-case "text takes the colour the same kind of thing has in code"
+  (define (rgb c) (list (send c red) (send c green) (send c blue)))
+  (color-prefs:set-current-color-scheme 'white-on-black)
+  (check-equal? (rgb (hash-ref (scheme-theme) 'keyword)) '(157 157 250))
+  (check-equal? (rgb (hash-ref (scheme-theme) 'comment)) '(249 148 40))
+  (color-prefs:set-current-color-scheme 'classic)
+  (check-equal? (rgb (hash-ref (scheme-theme) 'constant)) '(41 128 38)))
