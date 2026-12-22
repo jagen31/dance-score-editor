@@ -20,6 +20,7 @@ import:
   lib("tonart4/main.rhm") open
   meta:
     lib("score_dance_editor/unparsed.rkt") as up
+    lib("score_dance_editor/kind.rkt") as kd
 export:
   score
   unparsed
@@ -37,21 +38,31 @@ meta:
       t
   fun is_muted(e):
     for any (t in head_terms(e)): is_option(t) && t.unwrap() == #'~muted
+  fun part_id(e):
+    match e | '$(name :: Identifier) $_ ...: $_; ...': name | ~else: #false
   fun part_name(e):
-    match e | '$(name :: Identifier) $_ ...: $_; ...': name.unwrap() | ~else: #false
+    def id = part_id(e)
+    id && id.unwrap()
+  // the coordinate a track's label names; a kind that isn't installed is
+  // taken to name a voice, as the editor does
+  fun label_of(name):
+    def k = kd.#{kind-ref}(name)
+    if k | kd.#{kind-label}(k) | #'voice
   // one part of the score -> the music it plays
   fun part_music(e):
     def name = part_name(e)
     def body = body_of(e)
     cond
     | name == #'pre || name == #'post: body
-    | name == #'viewer && is_muted(e): []
-    | [#'notes, #'dance, #'juggle, #'code, #'viewer].contains(name):
+    | name && is_muted(e): []
+    | name:
         match track_voice(e)
         | []: body
         | [v, ...]:
             def [g, ...] = body
-            ['at [voice $v ...]: $g; ...']
+            // where the score is written, which imports the label's library
+            def label = Syntax.make(label_of(name), part_id(e))
+            ['at [$label $v ...]: $g; ...']
     | to_string(e) == ".": []
     | ~else: syntax_meta.error("not part of a score", e)
 

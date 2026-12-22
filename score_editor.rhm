@@ -34,6 +34,7 @@ import:
   meta:
     lib("score_dance_editor/editor-image-spawn.rkt") as ei  // render the editor PNG (in its own process; gui loads once)
     lib("shrubbery/print.rkt") as sp                         // the editor node's own source
+    lib("score_dance_editor/kind.rkt") as kd                 // the kinds of track installed
 export:
   all_defined
   all_from("score.rhm")
@@ -44,27 +45,30 @@ export:
 define_embedding score_editor: fun (expr): rewrite(body_of(expr))
 define_embedding pre:          fun (expr): rewrite(body_of(expr))
 define_embedding post:         fun (expr): rewrite(body_of(expr))
-define_embedding notes:        fun (expr): rewrite(body_of(expr))
-define_embedding dance:        fun (expr): rewrite(body_of(expr))
-define_embedding juggle:       fun (expr): rewrite(body_of(expr))
-define_embedding code:         fun (expr): rewrite(body_of(expr))
-define_embedding viewer:       fun (expr): rewrite(body_of(expr))
+// and one for each kind of track installed
+defn.macro 'define_track_embeddings':
+  ~op_stx: self
+  def [name, ...] = [& kd.#{kind-names}()].map(fun (n): Syntax.make(n, self))
+  '$('define_embedding') $name: fun (expr): rewrite(body_of(expr))
+   ...'
+define_track_embeddings
 define_object quoted_art
 define_object editor_slide   // editor_slide "png": a standalone picture of an editor
 
 meta:
   fun is_score_editor(e):
     match e | 'score_editor: $_; ...': #true | ~else: #false
+  def track_names = Set(#'pre, #'post, & kd.#{kind-names}())
   fun is_track(e):
     match e
-    | 'pre: $_; ...':          #true
-    | 'post: $_; ...':         #true
-    | 'notes $_ ...: $_; ...':  #true
-    | 'dance $_ ...: $_; ...':  #true
-    | 'juggle $_ ...: $_; ...': #true
-    | 'code $_ ...: $_; ...':   #true
-    | 'viewer $_ ...: $_; ...': #true
-    | ~else:                   #false
+    | '$(name :: Identifier) $_ ...: $_; ...': track_names.has_element(name.unwrap())
+    | ~else: #false
+  fun realizes(e):
+    match e
+    | '$(name :: Identifier) $_ ...: $_; ...':
+        def k = kd.#{kind-ref}(name.unwrap())
+        k && kd.#{kind-proc}(k, #'realize) && #true
+    | ~else: #false
   // one track embedding node -> its (voice-wrapped) body, lifted a level up.
   // `outer` is the score_editor node's own coordinates -- merged in so anything
   // the editor sits under (`at [interval …]: score_editor: …`, a voice, …)
@@ -130,13 +134,11 @@ meta:
   // where the composition's names resolve) -- NOT by re-importing the file in
   // the render subprocess, which would deadlock on the compile lock.  The
   // realized notes are handed to the renderer as data.
-  fun is_viewer(e):
-    match e | 'viewer $_ ...: $_; ...': #true | ~else: #false
   fun editor_image(ed):
-    // realize ONLY the viewers (for their staves).  Realizing `code` tracks too
+    // realize ONLY the viewers, the grids that realize (for their staves).  Realizing `code` tracks too
     // would run organ maps / registrations / manuals with no MIDI pipeline
     // around them, which breaks -- and we don't need their notes for the picture.
-    def realized = rewrite_in(inner_of(ed).filter(~keep: is_viewer), ['unwrap_tracks', 'interpret_quoted_art'])
+    def realized = rewrite_in(inner_of(ed).filter(~keep: realizes), ['unwrap_tracks', 'interpret_quoted_art'])
     def notes:
       for values(acc = "") (n in context_ref_all_nested(realized, #'note)):
         if acc == "" | note_record(n) | acc +& " " +& note_record(n)

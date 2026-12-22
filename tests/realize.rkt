@@ -2,7 +2,7 @@
 
 ;; Realizing art for a program that prints: only the result counts.
 
-(require rackunit rackunit/log racket/file "../chuck-audio.rkt")
+(require rackunit rackunit/log racket/file "../chuck-audio.rkt" "../kind.rkt")
 
 (define dir (make-temporary-file "realize~a" 'directory))
 (define (program name body)
@@ -19,6 +19,10 @@
   (define notes (result realize-art->notes art quiet))
   (check-equal? (length notes) 2)
   (check-equal? (result realize-art->notes art noisy) notes))
+
+(test-case "a viewer lays its notes out in 16ths, on the rows notes are on"
+  (check-equal? (result (kind-proc (kind-ref 'viewer) 'realize) art quiet)
+                (list (vector 0 14 4 0) (vector 4 13 4 0))))
 
 (test-case "playback"
   ;; as the editor sends it

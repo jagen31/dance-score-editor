@@ -44,10 +44,24 @@
 (test-case "what the editor can't hold is an error"
   (bad #rx"can't hold this: dynamic mf" "score:\n  notes:\n    dynamic mf")
   (bad #rx"no column for beat" "score:\n  notes:\n    at [interval 0 1/3]: note c 0 4")
-  (bad #rx"two copies of one note" "score:\n  notes:\n    at [interval 0 1]: note c 0 4\n    at [interval 0 2]: note c 1 4")
+  (bad #rx"two `notes` items in the same place" "score:\n  notes:\n    at [interval 0 1]: note c 0 4\n    at [interval 0 2]: note c 1 4")
   (bad #rx"unknown option ~color" "score:\n  notes ~color 3:\n    .")
-  (bad #rx"can't hold this" "score:\n  drums:\n    .")
   (bad #rx"not a `score:`" "music:\n  note c 0 4"))
+
+(test-case "a kind of track that isn't installed is kept as it was written"
+  (define text "score:\n  drums kit ~loud:\n    at [interval 0 1]: hit snare\n  notes:\n    at [interval 0 1]: note c 0 4\n")
+  (define-values (tracks cols pre post reflected) (score-text->state text))
+  (check-equal? (state->score-text tracks cols pre post reflected) text))
+
+(test-case "dance and juggle"
+  (define (again text)
+    (define-values (tracks cols pre post reflected) (score-text->state text))
+    (state->score-text tracks cols pre post reflected))
+  ;; the facing used to go outside the interval
+  (check-equal? (again "score:\n  dance:\n    at [facing left]: at [interval 0 0.25]: arm_diagram 12 3\n")
+                "score:\n  dance:\n    at [interval 0 0.25]: at [facing left]: arm_diagram 12 3\n")
+  (define juggle "score:\n  juggle:\n    at [interval 0 0.25]:\n      arms sides\n      throw left cross\n    at [interval 0.25 0.5]: arms left_over_right\n")
+  (check-equal? (again juggle) juggle))
 
 (define dir (make-temporary-file "score~a" 'directory))
 (define (file name) (build-path dir name))

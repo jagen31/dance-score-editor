@@ -9,13 +9,13 @@
 ;; (read-integer / read-bytes).  No racket/gui here, so the readers load in the
 ;; render subprocess where the score editor's snip classes are absent.
 
-(require racket/list racket/string racket/vector racket/match shrubbery/parse shrubbery/print)
+(require racket/list racket/string racket/vector racket/match shrubbery/parse shrubbery/print "kind.rkt")
 
 (provide (struct-out track) make-track copy-track juggle-arms-index
          FACINGS facing->index index->facing
          DEFAULT-COLS DEFAULT-ROWS QUARTER-PER-COL LETTERS
          row->pitch pitch->row accidental->str q-str indent-lines
-         notes-art dance-art juggle-art code-art track-body-art viewer-muted?
+         code-art track-body-art viewer-muted? track-shape realizes?
          JUGGLE-ARMS JUGGLE-THROWS juggle-throw-index juggle-throw-label
          track-emit join-art track-max-col tracks->art-string window-tracks
          dance-pose->art make-viewer-track
@@ -46,7 +46,7 @@
   (or (for/first ([x (in-vector JUGGLE-ARMS)] [i (in-naturals)] #:when (eq? x a)) i) 0))
 
 ;; --- track model ---------------------------------------------------------
-;; type: 'notes | 'dance | 'juggle | 'code | 'viewer ; data: type-specific mutable hash
+;; type: the name of its kind (kind.rkt) ; data: a mutable hash, by the kind's shape
 ;; `top` is the staff's first visible row (0 = the default top; negative once the
 ;; staff is extended UPWARD).  An #:auto field, so every constructor call is unchanged.
 (struct track (type [voice #:mutable] data [oct #:mutable] [rows #:mutable]
@@ -68,14 +68,20 @@
 
 ;; the last column a track occupies (for auto-sizing the timeline)
 (define (track-max-col t)
-  (define data (track-data t))
-  (case (track-type t)
-    [(notes) (apply max -1 (for/list ([(k v) (in-hash data)]) (+ (car k) (car v) -1)))]
-    [(dance juggle) (apply max -1 (hash-keys data))]
-    [(code)  (apply max -1 (for/list ([(k v) (in-hash data)]) (+ k (vector-ref v 0) -1)))]
-    [(viewer) (apply max -1 (for/list ([v (in-list (hash-ref data 'notes '()))])
-                              (+ (vector-ref v 0) (vector-ref v 2) -1)))]
+  (define d (track-data t))
+  (define (most xs) (apply max -1 xs))
+  (case (track-shape t)
+    [(grid) (if (realizes? t)
+                (most (for/list ([v (in-list (hash-ref d 'notes '()))]) (+ (vector-ref v 0) (vector-ref v 2) -1)))
+                (most (for/list ([(k v) (in-hash d)]) (+ (car k) (car v) -1))))]
+    [(column) (most (hash-keys d))]
+    [(span) (most (for/list ([(k v) (in-hash d)]) (+ k (vector-ref v 0) -1)))]
     [else -1]))
+
+;; the shape of a track's kind, or #f for a kind that isn't installed
+(define (track-shape t) (let ([k (kind-ref (track-type t))]) (and k (kind-shape k))))
+;; whether a track is filled by realizing its code
+(define (realizes? t) (let ([k (kind-ref (track-type t))]) (and k (kind-proc k 'realize) #t)))
 
 ;; copies of `tracks` holding only the data in columns [lo, hi), shifted so `lo`
 ;; becomes column 0 -- for playing / looping a selected time range.
@@ -85,23 +91,24 @@
   (define h (make-hash))
   (define (keep? c) (and (>= c lo) (< c hi)))
   (define (cp v) (if (vector? v) (vector-copy v) v))
-  (case (track-type t)
-    [(notes)
-     (for ([(k v) (in-hash src)] #:when (keep? (car k)))
-       (hash-set! h (cons (- (car k) lo) (cdr k)) (cp v)))]
-    [(dance juggle code)
+  (case (track-shape t)
+    [(grid)
+     (cond
+       ;; realized code can't be sliced by column, so a sliced viewer plays the
+       ;; art of the notes it shows there instead.  A muted one plays nothing.
+       [(realizes? t)
+        (define cells (make-hash))
+        (unless (hash-ref src 'muted #f)
+          (for ([v (in-list (hash-ref src 'notes '()))] #:when (keep? (vector-ref v 0)))
+            (hash-set! cells (cons (- (vector-ref v 0) lo) (vector-ref v 1)) (cons (vector-ref v 2) (vector-ref v 3)))))
+        (hash-set! h 'code (grid-art (kind-ref (track-type t)) cells (track-oct t)))]
+       [else
+        (for ([(k v) (in-hash src)] #:when (keep? (car k)))
+          (hash-set! h (cons (- (car k) lo) (cdr k)) (cp v)))])]
+    [(column span)
      (for ([(k v) (in-hash src)] #:when (keep? k)) (hash-set! h (- k lo) (cp v)))]
-    [(viewer)
-     ;; a viewer's generative SOURCE can't be sliced by column, so a windowed
-     ;; viewer plays its windowed realized notes (the staff view) instead --
-     ;; emitted as a notes track below.  A muted viewer contributes nothing.
-     (unless (hash-ref src 'muted #f)
-       (for ([v (in-list (hash-ref src 'notes '()))] #:when (keep? (vector-ref v 0)))
-         (hash-set! h (cons (- (vector-ref v 0) lo) (vector-ref v 1))
-                    (cons (vector-ref v 2) (vector-ref v 3)))))]
     [else (for ([(k v) (in-hash src)]) (hash-set! h k (cp v)))])
-  (define out-type (if (eq? (track-type t) 'viewer) 'notes (track-type t)))
-  (define c (track out-type (track-voice t) h (track-oct t) (track-rows t)))
+  (define c (track (track-type t) (track-voice t) h (track-oct t) (track-rows t)))
   (set-track-top! c (track-top t))
   c)
 
@@ -120,52 +127,46 @@
   (apply string-append
          (for/list ([l (in-list (string-split s "\n"))]) (string-append "  " l "\n"))))
 
-;; --- per-type emission ---------------------------------------------------
+;; --- per-shape emission ---------------------------------------------------
 ;; by column, then low to high, so the same notes always print the same way
-(define (note-key<? a b)
+(define (cell-key<? a b)
   (or (< (car a) (car b)) (and (= (car a) (car b)) (> (cdr a) (cdr b)))))
-(define (notes-art data oct-shift)
-  (define note-str
-    (apply string-append
-           (for/list ([k (in-list (sort (hash-keys data) note-key<?))])
-             (define-values (letter oct) (row->pitch (cdr k) oct-shift))
-             (define len (car (hash-ref data k))) (define acc (cdr (hash-ref data k)))
-             (format "at [interval ~a ~a]: note ~a ~a ~a\n"
-                     (q-str (car k)) (q-str (+ (car k) len)) letter acc oct))))
+;; `at [interval a b]: art`, on one line if the art is one line
+(define (at-interval a b art)
+  (define head (format "at [interval ~a ~a]:" (q-str a) (q-str b)))
+  (if (regexp-match? #rx"\n" art)
+      (string-append head "\n" (indent-lines art))
+      (string-append head " " art "\n")))
+
+;; a grid's items, and its rest wherever nothing is
+(define (grid-art k data shift)
+  (define item->art (kind-proc k 'item->art))
+  (define items
+    (for/list ([key (in-list (sort (hash-keys data) cell-key<?))])
+      (define v (hash-ref data key))
+      (at-interval (car key) (+ (car key) (car v)) (item->art (cdr key) (cdr v) shift))))
+  (define rest (kind-proc k 'rest))
   (define covered (make-hash))
-  (for ([(k v) (in-hash data)])
-    (for ([c (in-range (car k) (+ (car k) (car v)))]) (hash-set! covered c #t)))
-  (define end (for/fold ([m 0]) ([(k v) (in-hash data)]) (max m (+ (car k) (car v)))))
-  (define rest-str
-    (let loop ([c 0] [run #f] [acc ""])
-      (define (flush s) (if run (string-append s (format "at [interval ~a ~a]: music_rest\n"
-                                                          (q-str run) (q-str c))) s))
-      (cond
-        [(>= c end) (flush acc)]
-        [(hash-ref covered c #f) (loop (add1 c) #f (flush acc))]
-        [else (loop (add1 c) (or run c) acc)])))
-  (string-append note-str rest-str))
+  (for ([(key v) (in-hash data)])
+    (for ([c (in-range (car key) (+ (car key) (car v)))]) (hash-set! covered c #t)))
+  (define end (for/fold ([m 0]) ([(key v) (in-hash data)]) (max m (+ (car key) (car v)))))
+  (define rests
+    (if (not rest)
+        '()
+        (let loop ([c 0] [run #f] [acc '()])
+          (define (flush acc) (if run (cons (at-interval run c rest) acc) acc))
+          (cond
+            [(>= c end) (reverse (flush acc))]
+            [(hash-ref covered c #f) (loop (add1 c) #f (flush acc))]
+            [else (loop (add1 c) (or run c) acc)]))))
+  (apply string-append (append items rests)))
 
-;; RAW arm_diagram poses -- NOT images (a realizer that wants images adds
-;; `arm_diagram_to_image` itself; strudel reads the raw poses).
-(define (dance-art data)
+;; a column's items, one a beat
+(define (column-art k data)
+  (define item->art (kind-proc k 'item->art))
   (apply string-append
          (for/list ([col (in-list (sort (hash-keys data) <))])
-           (define v (hash-ref data col))
-           (format "at [facing ~a]: at [interval ~a ~a]: arm_diagram ~a ~a\n"
-                   (vector-ref v 2) (q-str col) (q-str (add1 col))
-                   (vector-ref v 0) (vector-ref v 1)))))
-
-;; jongle figures: each column's `arms` (always -- explicit beats out implied)
-;; and its `throw` (unless it's a hold)
-(define (juggle-art data)
-  (apply string-append
-         (for/list ([col (in-list (sort (hash-keys data) <))])
-           (define v (hash-ref data col))
-           (string-append
-            (format "at [interval ~a ~a]:\n  arms ~a\n" (q-str col) (q-str (add1 col)) (vector-ref v 0))
-            (if (eq? (vector-ref v 2) 'hold) ""
-                (format "  throw ~a ~a\n" (vector-ref v 1) (vector-ref v 2)))))))
+           (at-interval col (add1 col) (item->art (hash-ref data col))))))
 
 (define (code-art data)
   (apply string-append
@@ -177,32 +178,35 @@
                               (indent-lines code))))))
 
 (define (track-body-art t)
-  (case (track-type t)
-    [(notes) (notes-art (track-data t) (track-oct t))]
-    [(dance) (dance-art (track-data t))]
-    [(juggle) (juggle-art (track-data t))]
-    [(code)  (code-art (track-data t))]
-    ;; a viewer emits its SOURCE code (it stays generative; the staff is a view)
-    [(viewer) (hash-ref (track-data t) 'code "")]))
+  (define k (kind-ref (track-type t)))
+  (define d (track-data t))
+  (case (track-shape t)
+    ;; a viewer's art is its code (it stays generative; the staff is a view)
+    [(grid) (if (realizes? t) (hash-ref d 'code "") (grid-art k d (track-oct t)))]
+    [(column) (column-art k d)]
+    [(span) (code-art d)]
+    [else (hash-ref d 'art "")]))
 
 ;; a muted viewer is drawn for metric reference only -- it contributes nothing to
 ;; the emitted art or playback.
 (define (viewer-muted? t)
-  (and (eq? (track-type t) 'viewer) (hash-ref (track-data t) 'muted #f)))
+  (and (realizes? t) (hash-ref (track-data t) 'muted #f)))
 
-;; a track's emitted art, wrapped in its voice (if any).  `playable?` drops dance
-;; and juggle tracks (arm_diagram / arms / throw aren't bound in the audio module).
+;; a track's emitted art, wrapped in its label (if any).  `playable?` drops the
+;; tracks whose kinds don't sound, and those of kinds that aren't installed.
 (define (track-emit t playable?)
   (cond
     [(viewer-muted? t) ""]
-    [(and playable? (memq (track-type t) '(dance juggle))) ""]
+    [(and playable? (not (let ([k (kind-ref (track-type t))]) (and k (kind-sounds? k))))) ""]
     [else
      (define body (track-body-art t))
      (cond
        [(string=? (string-trim body) "") ""]
        [(string=? (string-trim (track-voice t)) "") body]
-       [else (string-append (format "at [voice ~a]:\n" (string-trim (track-voice t)))
+       [else (string-append (format "at [~a ~a]:\n" (track-label t) (string-trim (track-voice t)))
                             (indent-lines body))])]))
+;; the coordinate a track's label names
+(define (track-label t) (let ([k (kind-ref (track-type t))]) (if k (kind-label k) 'voice)))
 
 (define (join-art . parts)
   (string-join (filter (lambda (s) (not (string=? (string-trim s) ""))) parts) "\n"))
@@ -315,20 +319,21 @@
   (define d (track-data t))
   (define (code c) (if reflected (embedding-text "quoted_art" (code-body c)) (code-body c)))
   (define body
-    (case (track-type t)
-      [(notes) (notes-art d (track-oct t))]
-      [(dance) (dance-art d)]
-      [(juggle) (juggle-art d)]
-      [(code)
+    (case (track-shape t)
+      [(span)
        (string-join
         (for/list ([col (in-list (sort (hash-keys d) <))])
           (define v (hash-ref d col))
           (embedding-text (format "at [interval ~a ~a]" (q-str col) (q-str (+ col (vector-ref v 0))))
                           (code (vector-ref v 1))))
         "\n")]
-      [(viewer) (code (hash-ref d 'code ""))]))
-  ;; an empty track keeps its header; `.` is the empty placeholder art
-  (embedding-text (track-head t) (if (string=? (string-trim body) "") "." body)))
+      [(grid) (if (realizes? t) (code (hash-ref d 'code "")) (track-body-art t))]
+      [else (track-body-art t)]))
+  (cond
+    ;; a kind that isn't installed is kept as it was written
+    [(not (track-shape t)) (hash-ref d 'text)]
+    ;; an empty track keeps its header; `.` is the empty placeholder art
+    [else (embedding-text (track-head t) (if (string=? (string-trim body) "") "." body))]))
 
 (define (state->score-text tracks cols pre post reflected #:show-as-text? [text? #f])
   (define (verbatim name text)
@@ -351,13 +356,15 @@
                   "\n" (string-append "\n" (make-string (string-length before) #\space))))
 (define (tracks->art-lang tracks cols pre post) (state->score-text tracks cols pre post #t))
 
-(define (default-rows type data) (if (eq? type 'notes) (rows-for-notes data) DEFAULT-ROWS))
+(define (default-rows type data)
+  (define k (kind-ref type))
+  (if (and k (eq? 'grid (kind-shape k)) (not (kind-proc k 'realize))) (rows-for-notes data) DEFAULT-ROWS))
 (define (rows-for-notes d)
   (max DEFAULT-ROWS (+ 2 (apply max 0 (map cdr (hash-keys d))))))
 ;; from what the text holds, so not a viewer's drawn notes
 (define (default-cols tracks)
   (max DEFAULT-COLS
-       (+ 2 (apply max 0 (for/list ([t (in-list tracks)] #:unless (eq? 'viewer (track-type t)))
+       (+ 2 (apply max 0 (for/list ([t (in-list tracks)] #:unless (realizes? t))
                            (track-max-col t))))))
 
 ;; --- reader ---
@@ -447,60 +454,81 @@
 (define (embedding->track g reflected)
   (define head (group-head g))
   (define type (car head))
-  (define-values (voice opts)
-    (head-options (cdr head) (if (eq? type 'viewer) '(octave rows top muted) '(octave rows top))))
+  (define k (kind-ref type))
+  (cond
+    [k (known->track k g reflected)]
+    ;; a kind that isn't installed: kept as written, and its body still plays
+    [else
+     (define-values (voice _opts)
+       (with-handlers ([exn:fail? (lambda (e) (values "" #f))])
+         (head-options (cdr head) '(octave rows top muted))))
+     (define data (make-hash))
+     ;; the lines after the first are indented as in the file; keep them as
+     ;; they are under the first
+     (define col (or (syntax-column g) 0))
+     (hash-set! data 'text
+                (string-join (for/list ([l (in-list (string-split (string-trim (shrubbery-syntax->string g)) "\n"))]
+                                        [i (in-naturals)])
+                               (if (and (> i 0) (>= (leading-spaces l) col)) (substring l col) l))
+                             "\n"))
+     (hash-set! data 'art (block-text (group-block-stx g)))
+     (track type voice data 0 DEFAULT-ROWS)]))
+
+(define (known->track k g reflected)
+  (define head (group-head g))
+  (define type (car head))
+  (define realizing? (and (kind-proc k 'realize) #t))
+  (define-values (voice opts) (head-options (cdr head) (if realizing? '(octave rows top muted) '(octave rows top))))
   (define oct (hash-ref opts 'octave 0))
   (define blk (group-block-stx g))
   (define data (make-hash))
   (define (each! f) (for ([c (in-list (block-groups-stx blk))] #:unless (filler? (syntax->datum c))) (f c (syntax->datum c))))
-  (case type
-    [(notes)
+  ;; `at [interval s e]: ...` -> (values s e the datums inside), or #f
+  (define (in-interval d)
+    (match d
+      [(list 'group 'at (list 'brackets (list 'group 'interval s e)) (list-rest 'block ds)) (values s e ds)]
+      [_ (values #f #f #f)]))
+  (case (kind-shape k)
+    [(grid)
+     (cond
+       [realizing?
+        (hash-set! data 'code (track-code blk reflected))
+        (hash-set! data 'notes '())
+        (hash-set! data 'muted (hash-ref opts 'muted #f))]
+       [else
+        (define rest (let ([r (kind-proc k 'rest)]) (and r (list (list 'group (string->symbol r))))))
+        (each! (lambda (c d)
+                 (define-values (s e ds) (in-interval d))
+                 (cond
+                   [(not s) (unsupported c)]
+                   [(equal? ds rest) (void)]          ; worked out again from the items
+                   [((kind-proc k 'art->item) ds oct)
+                    => (lambda (r+i) (put! data (cons (cell s) (car r+i)) (cons (span s e) (cdr r+i)) (format "`~a` items" type)))]
+                   [else (unsupported c)])))])]
+    [(column)
+     (define old-form (kind-proc k 'old-form))
      (each! (lambda (c d)
-              (match d
-                [(list 'group 'at (list 'brackets (list 'group 'interval s e))
-                       (list 'block (list 'group 'note letter acc ...  o)))
-                 #:when (and (memq letter '(a b c d e f g)) (exact-integer? o))
-                 (define a (match acc [(list (? exact-integer? a)) a] [(list '(op -) (? exact-integer? a)) (- a)] [_ (unsupported c)]))
-                 (put! data (cons (cell s) (pitch->row letter (- o oct))) (cons (span s e) a) "copies of one note")]
-                ;; the editor works rests out from the notes
-                [(list 'group 'at (list 'brackets (list 'group 'interval _ _)) (list 'block '(group music_rest))) (void)]
-                [_ (unsupported c)])))]
-    [(dance)
-     (each! (lambda (c d)
-              (match d
-                [(list 'group 'at (list 'brackets (list 'group 'facing facing))
-                       (list 'block (list 'group 'at (list 'brackets (list 'group 'interval s e))
-                                          (list 'block (list 'group 'arm_diagram (? real? l) (? real? r))))))
-                 #:when (and (memq facing '(towards right away left)) (= 1 (span s e)))
-                 (put! data (cell s) (vector l r facing) "poses")]
-                [_ (unsupported c)])))]
-    [(juggle)
-     (each! (lambda (c d)
-              (match d
-                [(list 'group 'at (list 'brackets (list 'group 'interval s e))
-                       (list 'block (list 'group 'arms a) throw ...))
-                 #:when (= 1 (span s e))
-                 (define th (match throw ['() '(right hold)] [(list (list 'group 'throw h k)) (list h k)] [_ (unsupported c)]))
-                 (put! data (cell s) (vector a (car th) (cadr th)) "figures")]
-                [_ (unsupported c)])))]
-    [(code)
+              (define-values (s e ds)
+                (let-values ([(s e ds) (in-interval d)])
+                  (cond
+                    [s (values s e ds)]
+                    [(and old-form (old-form d)) => (lambda (l) (apply values l))]
+                    [else (values #f #f #f)])))
+              (define item (and s (= 1 (span s e)) ((kind-proc k 'art->item) ds)))
+              (if item (put! data (cell s) item (format "`~a` items" type)) (unsupported c))))]
+    [(span)
      (each! (lambda (c d)
               (match d
                 [(list 'group 'at (list 'brackets (list 'group 'interval s e)) (list-rest 'block _))
                  (put! data (cell s) (vector (span s e) (track-code (group-block-stx c) reflected)) "pieces of code")]
-                [_ (unsupported c)])))]
-    [(viewer)
-     (hash-set! data 'code (track-code blk reflected))
-     (hash-set! data 'notes '())
-     (hash-set! data 'muted (hash-ref opts 'muted #f))]
-    [else (unsupported g)])
+                [_ (unsupported c)])))])
   (define t (track type voice data oct (hash-ref opts 'rows (default-rows type data))))
   (set-track-top! t (hash-ref opts 'top 0))
   t)
 
 ;; -> (values tracks cols pre post reflected)
 (define (score-text->state text)
-  (define top (syntax->list (parse-all (open-input-string text))))
+  (define top (syntax->list (parse-all (let ([in (open-input-string text)]) (port-count-lines! in) in))))
   (define g (and top (= 2 (length top)) (cadr top)))
   (define name (and g (group-head-sym g)))
   (unless (and (memq name '(score score_editor)) (group-block-stx g))
@@ -718,11 +746,12 @@
   (append*
    (for/list ([t (in-list tracks)])
      (define d (track-data t))
-     (case (track-type t)
-       [(code) (for/list ([col (in-list (sort (hash-keys d) <))])
-                 (define v (hash-ref d col))
-                 (cons (lambda () (vector-ref v 1)) (lambda (s) (vector-set! v 1 s))))]
-       [(viewer) (list (cons (lambda () (hash-ref d 'code "")) (lambda (s) (hash-set! d 'code s))))]
+     (cond
+       [(eq? (track-shape t) 'span)
+        (for/list ([col (in-list (sort (hash-keys d) <))])
+          (define v (hash-ref d col))
+          (cons (lambda () (vector-ref v 1)) (lambda (s) (vector-set! v 1 s))))]
+       [(realizes? t) (list (cons (lambda () (hash-ref d 'code "")) (lambda (s) (hash-set! d 'code s))))]
        [else '()]))))
 (define (exact-codes tracks pre post)
   (list* pre post (map (lambda (p) ((car p))) (code-places tracks))))
