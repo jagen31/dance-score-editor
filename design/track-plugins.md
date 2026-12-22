@@ -39,7 +39,8 @@ in one repository without touching tonart4 or tanzart.
 ## Writing a plugin
 
 A plugin is one module with no `racket/gui`. It draws with picts, which the
-core places (and, from step 3, colours from the theme), and it answers clicks as
+core places, and it colours with `theme-color`, which follows the user's
+colour scheme, and it answers clicks as
 plain coordinates. So the same module serves DrRacket, the background check
 and the headless reader.
 
@@ -159,7 +160,9 @@ accepts both, but a file changes shape the next time it is saved.
    as instances of them, still in this repository; opaque tracks for a
    missing kind.~~ Rows are still pitches, and recording and playback still
    know notes: both are the player's, in step 4.
-3. The theme's colours throughout, so nothing is hardcoded.
+3. ~~The theme's colours throughout, so nothing is hardcoded.~~ Roles
+   (`theme-color 'muted`, …) from the scheme; a score drawn for a document
+   stays light.
 4. Playback as a player.
 5. Move the plugins to their repositories: `tonart4-score`, `tanzart-score`,
    and juggle to jongle.

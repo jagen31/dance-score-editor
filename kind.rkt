@@ -13,8 +13,9 @@
 ;;
 ;;   (define score-kinds '(("my-kinds.rkt" dance)))
 
-(require racket/list racket/promise racket/class setup/getinfo (only-in pict dc))
-(provide (struct-out kind) column-kind grid-kind code-kind kind-proc kind-ref kind-names drawn-pict)
+(require racket/list racket/promise racket/class racket/draw setup/getinfo (only-in pict dc))
+(provide (struct-out kind) column-kind grid-kind code-kind kind-proc kind-ref kind-names drawn-pict
+         theme-color current-theme make-theme)
 
 ;; shape: 'column, 'grid or 'span.  label: the coordinate a track's label
 ;; names, so `notes melody:` is `at [voice melody]: ...`.  sounds?: whether
@@ -65,6 +66,35 @@
   (kind name 'grid label sounds?
         (hasheq 'new-item new-item 'item->art item->art 'art->item art->item 'rest rest
                 'item-label item-label 'click click 'shift shift 'realize realize)))
+
+;; The colours a score draws with, by role.  While it draws, the score sets
+;; `current-theme` from the user's colour scheme, so a kind's picture can use
+;; (theme-color 'muted) and follow it:
+;;
+;;   background  behind everything      text     notes, labels, staff lines
+;;   muted       secondary text         faint    hints
+;;   line        borders                grid     the beat lines
+;;   panel       buttons, headers       accent   the selection, cursors
+;;   accent-mid / accent-soft  the accent, fainter
+;;   error       recording, errors      on-error text on `error`
+;;   realized    what realizing code drew; realized-soft, fainter
+(define (mix a b t)
+  (define (ch f) (inexact->exact (round (+ (* t (f a)) (* (- 1 t) (f b))))))
+  (make-color (ch (λ (c) (send c red))) (ch (λ (c) (send c green))) (ch (λ (c) (send c blue)))))
+(define (luminance c) (/ (+ (* 0.3 (send c red)) (* 0.59 (send c green)) (* 0.11 (send c blue))) 255))
+;; a theme from the scheme's own colours; the rest are mixed from them
+(define (make-theme #:background bg #:text fg #:accent accent #:error error #:realized realized)
+  (hasheq 'background bg 'text fg
+          'muted (mix fg bg 0.55) 'faint (mix fg bg 0.38) 'line (mix fg bg 0.25)
+          'grid (mix fg bg 0.12) 'panel (mix fg bg 0.06)
+          'accent accent 'accent-mid (mix accent bg 0.5) 'accent-soft (mix accent bg 0.2)
+          'error error 'on-error (if (> (luminance error) 0.55) (make-color 0 0 0) (make-color 255 255 255))
+          'realized realized 'realized-soft (mix realized bg 0.6)))
+(define current-theme
+  (make-parameter (make-theme #:background (make-color 255 255 255) #:text (make-color 0 0 0)
+                              #:accent (make-color 30 110 230) #:error (make-color 220 40 40)
+                              #:realized (make-color 60 80 140))))
+(define (theme-color role) (hash-ref (current-theme) role))
 
 ;; a pict drawn by `draw` : dc x y -> any, which may leave the dc changed
 (define (drawn-pict w h draw)

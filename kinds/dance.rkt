@@ -37,7 +37,7 @@
    (lambda (dc dx dy)
      (draw-dancer dc dx dy W FIGURE-H (vector-ref p 0) (vector-ref p 1) (vector-ref p 2))
      (send dc set-font LABEL-FONT)
-     (send dc set-text-foreground (make-object color% 120 120 120))
+     (send dc set-text-foreground (theme-color 'muted))
      (send dc draw-text (symbol->string (vector-ref p 2)) (+ dx 2) (+ dy FIGURE-H)))))
 
 (define (set-arm p which hour)

@@ -34,7 +34,7 @@
                               (list (list (symbol->string (vector-ref f 1)) (symbol->string (vector-ref f 2)))))
                           #:line-boost 2.2)
      (send dc set-font LABEL-FONT)
-     (send dc set-text-foreground (make-object color% 120 120 120))
+     (send dc set-text-foreground (theme-color 'muted))
      (send dc draw-text (throw-label f) (+ dx 4) (+ dy FIGURE-H)))))
 
 (define (next x xs) (cadr (append (or (member x xs) xs) xs)))
