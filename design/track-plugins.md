@@ -1,5 +1,8 @@
 # Kinds of track as plugins
 
+**On hold.** The editor stays one piece for now; this was tried in 9b26204
+and reverted in 34c1093.
+
 The score editor is a timeline of art with five kinds of track built in:
 notes, viewer, dance, juggle and code. This makes them plugins, each in the
 repository of the library whose art it writes, so the editor itself needs
