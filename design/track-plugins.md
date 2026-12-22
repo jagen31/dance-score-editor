@@ -39,8 +39,7 @@ in one repository without touching tonart4 or tanzart.
 ## Writing a plugin
 
 A plugin is one module with no `racket/gui`. It draws with picts, which the
-core places, and it colours with `theme-color`, which follows the user's
-colour scheme, and it answers clicks as
+core places, scales and colours from the theme, and it answers clicks as
 plain coordinates. So the same module serves DrRacket, the background check
 and the headless reader.
 
@@ -54,23 +53,13 @@ use it. They are callable from Rhombus as they are, so a plugin can be a
 ```racket
 (column-kind
  #:name 'dance
- #:new-item   (λ () (vector 6 6 'towards))
+ #:new-item   (λ () (pose 12 12 'towards))
  #:item->art  (λ (p) (format "at [facing ~a]: arm_diagram ~a ~a" …))  ; the core adds the interval
- #:art->item  read-pose      ; the body inside the interval -> item, or #f if
-                             ; it has no place for it (the core reports that)
- #:old-form   old-form       ; art the kind used to write another way
- #:size       (list 44 98)
- #:item->pict pose-pict      ; item -> pict
- #:click      click          ; (item x y) -> (values item grip), x and y within
-                             ; the picture; a grip keeps a drag going...
- #:drag       drag           ; ...to (item grip x y) -> item: an arm follows the mouse
- #:typed      typed          ; keys -> item, 'more or #f: poses typed one after
- #:typed-status typed-status ; another, after a double click
- #:typed-hint "hjkl facing, then R arm, L arm")
+ #:art->item  read-pose      ; given the body inside the interval; raises on
+                             ; anything it has no place for, never drops it
+ #:item->pict pose-pict      ; (item width height colours) -> pict
+ #:click      next-pose)     ; (item x y) -> item, x and y within the picture
 ```
-
-`drawn-pict` makes a pict from a procedure that draws on a `dc<%>`, for
-drawing code that already exists.
 
 **Notes**, a grid kind:
 
@@ -78,12 +67,13 @@ drawing code that already exists.
 (grid-kind
  #:name 'notes
  #:label 'voice                ; `notes melody:` is `at [voice melody]: …`
+ #:rows pitch-rows             ; row <-> pitch, with the C lines marked
  #:new-item (λ () 0)           ; an item is a note's accidental
- #:item->art  (λ (row acc shift) (format "note ~a ~a ~a" …))
- #:art->item  read-note        ; (datums shift) -> (cons row acc), or #f
- #:item-label accidental-label ; drawn on the note's bar
- #:click      (λ (acc shift?) …) ; right-click: the next accidental
- #:shift "oct"                 ; −/+ buttons change the shift given above
+ #:item->art  (λ (row acc) (format "note ~a ~a ~a" …))
+ #:art->item  read-note        ; -> (values row acc)
+ #:item-label accidental-text  ; drawn on the note's bar
+ #:click      (λ (acc shift?) (if shift? (sub1 acc) (add1 acc)))
+ #:shift (list "oct" 7)        ; the −/+ buttons move every row by 7
  #:rest "music_rest")          ; written where nothing sounds, skipped on reading
 ```
 
@@ -91,8 +81,8 @@ drawing code that already exists.
 realizing code instead of by clicking.
 
 ```racket
-(grid-kind #:name 'viewer … #:item-label accidental-label
-           #:realize realize-notes)   ; (code module) -> (values (listof (vector col row span item)) error)
+(grid-kind #:name 'viewer #:rows pitch-rows #:item-label accidental-text
+           #:realize realize-notes)   ; code -> (listof (list col span row item))
 ```
 
 The core gives it its code editor, ⟳ and "ref-only".
@@ -156,13 +146,10 @@ accepts both, but a file changes shape the next time it is saved.
 ## Steps, each its own commit, tests passing after each
 
 1. ~~Save scores as text (version 11), keeping the reader for ≤ 10.~~
-2. ~~The three shapes and the registry in the core; the five kinds rewritten
+2. The three shapes and the registry in the core; the five kinds rewritten
    as instances of them, still in this repository; opaque tracks for a
-   missing kind.~~ Rows are still pitches, and recording and playback still
-   know notes: both are the player's, in step 4.
-3. ~~The theme's colours throughout, so nothing is hardcoded.~~ Roles
-   (`theme-color 'muted`, …) from the scheme; a score drawn for a document
-   stays light.
+   missing kind.
+3. The theme's colours throughout, so nothing is hardcoded.
 4. Playback as a player.
 5. Move the plugins to their repositories: `tonart4-score`, `tanzart-score`,
    and juggle to jongle.
