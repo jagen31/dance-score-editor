@@ -5,7 +5,8 @@
 (require rackunit racket/class racket/gui/base framework
          (only-in "../text-files.rkt" score-text-mixin)
          (only-in "../score-snip.rkt" score-snip%)
-         "../theme.rkt")
+         "../theme.rkt"
+         (only-in "../hole.rkt" hole-text%))
 
 (preferences:low-level-put-preferences (lambda (names vals) (void)))
 
@@ -44,3 +45,15 @@
   (check-equal? (rgb (hash-ref (scheme-theme) 'comment)) '(249 148 40))
   (color-prefs:set-current-color-scheme 'classic)
   (check-equal? (rgb (hash-ref (scheme-theme) 'constant)) '(41 128 38)))
+
+(test-case "in a code box, what the colourer leaves alone (`:`, `+`, `,`) is in the text colour"
+  (color-prefs:set-current-color-scheme 'white-on-black)
+  (define t (new hole-text% [code "music:\n  x + 1, 2"] [on-edit void] [on-leave (λ (w) #f)] [on-caret void]))
+  (define frame (new frame% [label "code"]))
+  (new editor-canvas% [parent frame] [editor t])
+  (for ([_ (in-range 20)]) (yield) (sleep/yield 0.02))
+  (define (rgb c) (list (send c red) (send c green) (send c blue)))
+  (define text (rgb (color-prefs:lookup-in-color-scheme 'framework:default-text-color)))
+  (for ([ch (in-list '(#\: #\+ #\,))])
+    (define i (for/first ([i (in-range (send t last-position))] #:when (char=? ch (send t get-character i))) i))
+    (check-equal? (rgb (send (send (send t find-snip i 'after) get-style) get-foreground)) text (string ch))))

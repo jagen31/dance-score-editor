@@ -31,6 +31,9 @@
              begin-edit-sequence end-edit-sequence set-position start-colorer get-keymap
              set-max-undo-history set-modified in-edit-sequence? get-character)
     (super-new)
+    ;; text the colorer leaves alone (Rhombus's `:`, `|`, `,`, operators) is in
+    ;; the scheme's text colour, as in DrRacket's own editors
+    (define/override (default-style-name) (editor:get-default-color-style-name))
 
     (define ready? #f)
     (define changed? #f)
